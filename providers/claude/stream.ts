@@ -3,7 +3,7 @@
 // unchanged when the block ends; a tool call is passed on only when its arguments are complete.
 // The stream always ends with exactly one done or error event.
 
-import type { DoneReason, JsonObject, ProviderEvent, UsageEvent } from "../types.ts";
+import type { DoneReason, JsonObject, ProviderEvent, RefusalDetails, UsageEvent } from "../types.ts";
 import { redactedPrefix } from "./request.ts";
 
 /** Claude's in-stream error types worth trying again. */
@@ -12,7 +12,6 @@ const retryableErrorTypes = new Set(["overloaded_error", "api_error", "rate_limi
 const stopReasons: Record<string, DoneReason> = {
   end_turn: "end",
   stop_sequence: "end",
-  pause_turn: "end",
   tool_use: "toolUse",
   max_tokens: "maxTokens",
   model_context_window_exceeded: "maxTokens",
@@ -31,6 +30,17 @@ type ClaudeUsage = {
 /** One parsed event from Claude; its shape is checked field by field where it is read. */
 // deno-lint-ignore no-explicit-any
 type Frame = any;
+
+/** Claude's reasons for a refusal, kept whole (raw) and read where it names them. */
+function refusalDetails(details: unknown): RefusalDetails | undefined {
+  if (details === undefined || details === null) return undefined;
+  const fields = details as { category?: unknown; explanation?: unknown };
+  return {
+    ...(typeof fields.category === "string" ? { category: fields.category } : {}),
+    ...(typeof fields.explanation === "string" ? { explanation: fields.explanation } : {}),
+    raw: JSON.stringify(details),
+  };
+}
 
 function count(value: unknown, before: number): number {
   return typeof value === "number" ? value : before;
@@ -69,6 +79,7 @@ export async function* readAnswer(body: AsyncIterable<Uint8Array>, signal: Abort
   const blocks = new Map<number, OpenBlock>();
   let usage: UsageEvent = { type: "usage", input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   let stopReason: string | undefined;
+  let refusal: RefusalDetails | undefined;
   let brokenToolCall: string | undefined;
   try {
     for await (const data of frames(body)) {
@@ -123,15 +134,21 @@ export async function* readAnswer(body: AsyncIterable<Uint8Array>, signal: Abort
         }
         case "message_delta":
           if (typeof event.delta?.stop_reason === "string") stopReason = event.delta.stop_reason;
+          refusal = refusalDetails(event.delta?.stop_details ?? event.stop_details) ?? refusal;
           usage = updateUsage(usage, event.usage);
           yield usage;
           break;
         case "message_stop": {
           const reason = stopReason === undefined ? "end" : stopReasons[stopReason];
-          if (reason === undefined) {
+          if (stopReason === "pause_turn") {
+            // Only Claude's own server tools pause a turn, and this provider never sends them.
+            yield { type: "error", message: "Claude paused the turn (pause_turn), which this app does not continue", retryable: false };
+          } else if (reason === undefined) {
             yield { type: "error", message: `Claude ended with an unknown stop reason "${stopReason}"`, retryable: false };
           } else if (brokenToolCall !== undefined && reason !== "maxTokens") {
             yield { type: "error", message: `Claude sent incomplete arguments for the tool ${brokenToolCall}`, retryable: true };
+          } else if (reason === "refused" && refusal !== undefined) {
+            yield { type: "done", reason, refusal };
           } else {
             yield { type: "done", reason };
           }

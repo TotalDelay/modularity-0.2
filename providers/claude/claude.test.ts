@@ -299,3 +299,44 @@ test("the built-in fetch against a local server: text streams, abort mid-stream 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("too many pins: an error that trying again will not fix, and no request made", async () => {
+  const { fetch, seen } = testFetch([]);
+  const pieces = [1, 2, 3, 4, 5].map((n) => ({ text: `P${n}`, source: { id: `p${n}`, label: `P${n}` }, cachePin: "1h" as const }));
+  const events = await collect(createClaudeProvider({ signIn: testSignIn, fetch }).send(plainRequest({ pieces }), never));
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.type, "error");
+  assert.equal(events[0]!.type === "error" && events[0]!.retryable, false);
+  assert.equal(seen.length, 0);
+});
+
+test("a refusal keeps Claude's stop details; a paused turn is an error", async () => {
+  const details = { type: "refusal", category: "cyber", explanation: "This request was declined." };
+  const { fetch } = testFetch([
+    { stream: [messageStart({ input_tokens: 5, output_tokens: 0 }), { type: "message_delta", delta: { stop_reason: "refusal", stop_details: details }, usage: { output_tokens: 0 } }, { type: "message_stop" }] },
+    { stream: [messageStart({ input_tokens: 5, output_tokens: 0 }), { type: "message_delta", delta: { stop_reason: "pause_turn" }, usage: { output_tokens: 3 } }, { type: "message_stop" }] },
+  ]);
+  const claude = createClaudeProvider({ signIn: testSignIn, fetch });
+  assert.deepEqual((await collect(claude.send(plainRequest(), never))).at(-1), {
+    type: "done",
+    reason: "refused",
+    refusal: { category: "cyber", explanation: "This request was declined.", raw: JSON.stringify(details) },
+  });
+  assert.deepEqual((await collect(claude.send(plainRequest(), never))).at(-1), {
+    type: "error",
+    message: "Claude paused the turn (pause_turn), which this app does not continue",
+    retryable: false,
+  });
+});
+
+test("route pieces: the sign-in's own blocks, labelled, so the app can show them", async () => {
+  const signIn: ClaudeSignIn = {
+    id: "route",
+    label: "Route",
+    prepare: () => Promise.resolve({ headers: {}, betas: [], routeBlocks: ["billing line"], query: {} }),
+  };
+  assert.deepEqual(await createClaudeProvider({ signIn }).routePieces("claude-test-1"), [
+    { text: "billing line", source: { id: "signin-route", label: "Route (required by this sign-in route)" } },
+  ]);
+  assert.deepEqual(await createClaudeProvider({ signIn: testSignIn }).routePieces("claude-test-1"), []);
+});

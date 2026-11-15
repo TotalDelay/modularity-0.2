@@ -68,3 +68,35 @@ test("models: a refused list is an error with Claude's message", async () => {
   const { fetch } = testFetch([{ status: 401, body: JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }) }]);
   await assert.rejects(createClaudeProvider({ signIn: testSignIn, fetch }).models(), /Claude model list 401: invalid x-api-key/);
 });
+
+test("models: the last list is saved, used before the first list read and when Claude cannot be asked", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "claude-models-"));
+  try {
+    const modelListFile = path.join(folder, "claude-models.json");
+    const live = testFetch([{ status: 200, body: JSON.stringify(page1) }, { status: 200, body: JSON.stringify(page2) }]);
+    const first = createClaudeProvider({ signIn: testSignIn, fetch: live.fetch, modelListFile });
+    await first.models();
+    assert.equal(first.modelListProblem(), undefined);
+    const saved = JSON.parse(await fs.readFile(modelListFile, "utf8"));
+    assert.equal(saved.format, 1);
+    assert.equal(saved.models.length, 3);
+
+    // A new start: sending before any list is read uses the saved one for effort and thinking.
+    const later = testFetch([{ status: 400, body: "{}" }, { status: 503, body: "Unavailable" }]);
+    const second = createClaudeProvider({ signIn: testSignIn, fetch: later.fetch, modelListFile });
+    await collect(second.send(plainRequest({ model: "claude-old-4", effort: "max" }), new AbortController().signal));
+    assert.deepEqual((later.seen[0]!.body as Record<string, unknown>).thinking, { type: "enabled", budget_tokens: 32000 });
+    const offline = await second.models();
+    assert.equal(offline.length, 3);
+    assert.match(second.modelListProblem() ?? "", /saved one, because Claude could not be asked: Claude model list 503: Unavailable/);
+
+    // No saved list and no answer: the error itself.
+    const none = createClaudeProvider({ signIn: testSignIn, fetch: testFetch([{ status: 503, body: "Unavailable" }]).fetch, modelListFile: path.join(folder, "none.json") });
+    await assert.rejects(none.models(), /Claude model list 503/);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});

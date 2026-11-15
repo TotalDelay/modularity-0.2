@@ -14,7 +14,10 @@ import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
 import type { ClaudePurpose, ClaudeRoute, ClaudeSignIn } from "../signin.ts";
 
-/** Where Claude Code keeps its login, relative to the user's home folder. */
+/**
+ * Where Claude Code usually keeps its login, relative to a home folder. Only a suggestion for the
+ * instance's settings: the sign-in never looks there by itself, it is always given the full path.
+ */
 export const claudeCodeLoginFile = ".claude/.credentials.json";
 
 /** The Claude Code version this route reports by default. */
@@ -46,7 +49,7 @@ export const personalBetas = [
 const refreshMargin = 120_000;
 
 export type PersonalSignInOptions = {
-  /** The full path of Claude Code's login file (the app joins the home folder and claudeCodeLoginFile). */
+  /** The full path of Claude Code's login file, from the instance's settings. There is no default. */
   loginFile: string;
   /** Gets Claude Code to refresh its login file; the default runs Claude Code once. Tests pass their own. */
   refreshLogin?: () => Promise<void>;

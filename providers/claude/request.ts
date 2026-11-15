@@ -1,14 +1,19 @@
 // Turns a ProviderRequest into the body of one Claude Messages request.
 // - The system part is the route's own blocks (none on the official route), then one block per
-//   piece, in exactly the given order. A cache mark goes on a block only where its piece carries a
-//   cachePin. Nothing else is added: no text of our own, no cache mark on the messages.
-// - Messages keep their order and parts. Thinking without a signature is left out (Claude refuses
-//   it), empty text is left out (Claude refuses it), tool results go first in a user message
-//   (Claude requires it), and a message left with nothing is left out.
+//   piece, in exactly the given order. A cache mark goes only where a piece or a message carries a
+//   cachePin (on a message: its last block). Nothing else is added, no text of our own.
+// - Claude takes at most 4 cache marks: more pins than that is refused with a message, never dropped.
+// - Messages keep their order. Thinking without a signature is left out (Claude refuses it), empty
+//   text is left out (Claude refuses it), an assistant message is ordered thinking, text, tool calls,
+//   tool results go first in a user message (Claude requires both), and a message left with nothing
+//   is left out (rather than sending a placeholder text of our own).
 
 import fs from "node:fs/promises";
 import type { CachePin, ImagePart, Message, MessagePart, Piece, ProviderRequest, TextPart } from "../types.ts";
 import { effortFor, thinkingBudgets, type ClaudeModel } from "./models.ts";
+
+/** The most cache marks Claude takes in one request. */
+export const maxCacheMarks = 4;
 
 /** The most tokens one answer may have. */
 export const maxAnswerTokens = 64_000;
@@ -20,13 +25,14 @@ type CacheMark = { type: "ephemeral"; ttl: CachePin };
 type SystemBlock = { type: "text"; text: string; cache_control?: CacheMark };
 type ImageBlock = { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 type TextBlock = { type: "text"; text: string };
+type Markable = { cache_control?: CacheMark };
 type ContentBlock =
-  | TextBlock
-  | ImageBlock
+  | (TextBlock & Markable)
+  | (ImageBlock & Markable)
   | { type: "thinking"; thinking: string; signature: string }
   | { type: "redacted_thinking"; data: string }
-  | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "tool_result"; tool_use_id: string; content: (TextBlock | ImageBlock)[]; is_error?: boolean };
+  | ({ type: "tool_use"; id: string; name: string; input: unknown } & Markable)
+  | ({ type: "tool_result"; tool_use_id: string; content: (TextBlock | ImageBlock)[]; is_error?: boolean } & Markable);
 
 /** The body of one Claude Messages request. */
 export type ClaudeBody = {
@@ -48,6 +54,13 @@ const readImageFile: ReadImage = async (path) => (await fs.readFile(path)).toStr
 
 const ttlOrder: CachePin[] = ["5m", "1h"];
 
+/** Puts a cache mark on a block; when it has one already, the longer time wins. */
+function mark(block: Markable | undefined, pin: CachePin | undefined): void {
+  if (block === undefined || pin === undefined) return;
+  const had = block.cache_control?.ttl;
+  if (had === undefined || ttlOrder.indexOf(pin) > ttlOrder.indexOf(had)) block.cache_control = { type: "ephemeral", ttl: pin };
+}
+
 /** The system part: route blocks, then the pieces in order with cache marks exactly where pinned. */
 export function systemBlocks(routeBlocks: string[], pieces: Piece[]): SystemBlock[] {
   const blocks: SystemBlock[] = routeBlocks.map((text) => ({ type: "text", text }));
@@ -55,17 +68,12 @@ export function systemBlocks(routeBlocks: string[], pieces: Piece[]): SystemBloc
   for (const piece of pieces) {
     if (piece.text === "") {
       // Claude refuses empty blocks. Caching up to an empty piece is caching up to the piece
-      // before it, so its pin moves there (the longer time wins if both are pinned).
-      if (piece.cachePin && lastPiece) {
-        const had = lastPiece.cache_control?.ttl;
-        if (had === undefined || ttlOrder.indexOf(piece.cachePin) > ttlOrder.indexOf(had)) {
-          lastPiece.cache_control = { type: "ephemeral", ttl: piece.cachePin };
-        }
-      }
+      // before it, so its pin moves there.
+      mark(lastPiece, piece.cachePin);
       continue;
     }
     const block: SystemBlock = { type: "text", text: piece.text };
-    if (piece.cachePin) block.cache_control = { type: "ephemeral", ttl: piece.cachePin };
+    mark(block, piece.cachePin);
     blocks.push(block);
     lastPiece = block;
   }
@@ -99,8 +107,16 @@ async function partBlock(part: MessagePart, readImage: ReadImage): Promise<Conte
   }
 }
 
-async function messageBlocks(messages: Message[], readImage: ReadImage): Promise<ClaudeBody["messages"]> {
+const isThinking = (b: ContentBlock) => b.type === "thinking" || b.type === "redacted_thinking";
+
+/**
+ * The messages. A message's cachePin marks its last block that can carry a mark (thinking cannot);
+ * when it has none (or was left out), the mark moves to the nearest block before it, which caches
+ * the same or a little less. lastPiece is the last system block of a piece, the nearest before the first message.
+ */
+async function messageBlocks(messages: Message[], lastPiece: SystemBlock | undefined, readImage: ReadImage): Promise<ClaudeBody["messages"]> {
   const out: ClaudeBody["messages"] = [];
+  let lastMarkable: Markable | undefined = lastPiece;
   for (const message of messages) {
     let content: ContentBlock[] = [];
     for (const part of message.content) {
@@ -109,10 +125,24 @@ async function messageBlocks(messages: Message[], readImage: ReadImage): Promise
     }
     if (message.role === "user") {
       content = [...content.filter((b) => b.type === "tool_result"), ...content.filter((b) => b.type !== "tool_result")];
+    } else {
+      content = [
+        ...content.filter(isThinking),
+        ...content.filter((b) => !isThinking(b) && b.type !== "tool_use"),
+        ...content.filter((b) => b.type === "tool_use"),
+      ];
     }
+    for (const block of content) if (!isThinking(block)) lastMarkable = block as Markable;
+    mark(lastMarkable, message.cachePin);
     if (content.length > 0) out.push({ role: message.role, content });
   }
   return out;
+}
+
+function countMarks(body: ClaudeBody): number {
+  let marks = body.system.filter((b) => b.cache_control).length;
+  for (const message of body.messages) marks += message.content.filter((b) => "cache_control" in b && b.cache_control).length;
+  return marks;
 }
 
 /** Builds the request body. model is what the model list says about the model, if it is known. */
@@ -122,13 +152,19 @@ export async function buildBody(
   model: ClaudeModel | undefined,
   readImage: ReadImage = readImageFile,
 ): Promise<ClaudeBody> {
+  const system = systemBlocks(routeBlocks, request.pieces);
+  const lastPiece = request.pieces.some((piece) => piece.text !== "") ? system.at(-1) : undefined;
   const body: ClaudeBody = {
     model: request.model,
     max_tokens: maxAnswerTokens,
     stream: true,
-    system: systemBlocks(routeBlocks, request.pieces),
-    messages: await messageBlocks(request.messages, readImage),
+    system,
+    messages: await messageBlocks(request.messages, lastPiece, readImage),
   };
+  const marks = countMarks(body);
+  if (marks > maxCacheMarks) {
+    throw new Error(`Claude takes at most ${maxCacheMarks} cache pins in one request; this one has ${marks}. Remove ${marks - maxCacheMarks}.`);
+  }
   if (request.tools.length > 0) {
     body.tools = request.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema }));
   }

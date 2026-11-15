@@ -2,7 +2,9 @@
 // keeps the rules at the top of providers/types.ts: pieces in exactly the given order, nothing
 // of its own added, failures as an error event, abort ends with done "stopped".
 
-import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { ModelInfo, Piece, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
 import type { ClaudePurpose, ClaudeRoute, ClaudeSignIn } from "./signin.ts";
 import { readModelPage, type ClaudeModel } from "./models.ts";
 import { buildBody, type ClaudeBody, type ReadImage } from "./request.ts";
@@ -17,10 +19,24 @@ export type ClaudeProviderOptions = {
   baseUrl?: string;
   /** Reads a picture file as base64; replaceable for tests. */
   readImage?: ReadImage;
+  /**
+   * Where the last model list is kept (the app gives a file in the data folder), so the menus and the
+   * effort and thinking settings work at start and when the list cannot be read.
+   */
+  modelListFile?: string;
 };
 
-/** The Claude provider; knownModels() is what the last model list said, used to fit effort and thinking. */
-export type ClaudeProvider = Provider & { knownModels(): ModelInfo[] };
+/** The Claude provider, with what it knows beyond the Provider interface. */
+export type ClaudeProvider = Provider & {
+  /** What the last model list said (live or saved); used to fit effort and thinking. */
+  knownModels(): ModelInfo[];
+  /** Why the last model list came from the saved file instead of Claude, or could not be saved; undefined when all went well. */
+  modelListProblem(): string | undefined;
+  /** The blocks the sign-in route puts before the pieces for this model, as pieces the app can show. */
+  routePieces(model: string): Promise<Piece[]>;
+};
+
+const modelListFormat = 1;
 
 const apiVersion = "2023-06-01";
 
@@ -71,6 +87,50 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
   const baseUrl = options.baseUrl ?? "https://api.anthropic.com";
   const signIn = options.signIn;
   const catalog = new Map<string, ClaudeModel>();
+  let problem: string | undefined;
+  let savedTried = false;
+
+  function fillCatalog(models: ClaudeModel[]): void {
+    catalog.clear();
+    for (const model of models) catalog.set(model.info.id, model);
+  }
+
+  /** Reads the saved model list; undefined when there is none. Throws when the file is broken. */
+  async function readSaved(): Promise<ClaudeModel[] | undefined> {
+    if (options.modelListFile === undefined) return undefined;
+    let text: string;
+    try {
+      text = await fs.readFile(options.modelListFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const saved = JSON.parse(text) as { format?: unknown; models?: ClaudeModel[] };
+    if (saved.format !== modelListFormat || !Array.isArray(saved.models)) {
+      throw new Error(`the saved Claude model list ${options.modelListFile} has format ${String(saved.format)}, expected ${modelListFormat}`);
+    }
+    return saved.models;
+  }
+
+  async function save(models: ClaudeModel[]): Promise<void> {
+    if (options.modelListFile === undefined) return;
+    await fs.mkdir(path.dirname(options.modelListFile), { recursive: true });
+    const temporary = `${options.modelListFile}.${process.pid}.new`;
+    await fs.writeFile(temporary, JSON.stringify({ format: modelListFormat, saved: new Date().toISOString(), models }, null, 2) + "\n");
+    await fs.rename(temporary, options.modelListFile);
+  }
+
+  /** Before the first send, the saved list tells effort and thinking if no live list was read yet. */
+  async function useSavedOnce(): Promise<void> {
+    if (savedTried || catalog.size > 0) return;
+    savedTried = true;
+    try {
+      const saved = await readSaved();
+      if (saved) fillCatalog(saved);
+    } catch (error) {
+      problem = `Could not read the saved Claude model list: ${(error as Error).message}`;
+    }
+  }
 
   async function* send(request: ProviderRequest, signal: AbortSignal): AsyncGenerator<ProviderEvent> {
     const purpose: ClaudePurpose = { kind: "messages", model: request.model };
@@ -88,6 +148,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
         yield { type: "error", message: `Claude sign-in (${signIn.label}): ${(error as Error).message}`, retryable: false };
         return;
       }
+      await useSavedOnce();
       try {
         body = await buildBody(request, route.routeBlocks, catalog.get(request.model), options.readImage);
       } catch (error) {
@@ -130,7 +191,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
     }
   }
 
-  async function models(): Promise<ModelInfo[]> {
+  /** The live list from Claude, page by page. */
+  async function readLive(): Promise<ClaudeModel[]> {
     const route = await signIn.prepare({ kind: "models" });
     const found: ClaudeModel[] = [];
     let after = "";
@@ -145,9 +207,40 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
       if (!data.has_more || typeof data.last_id !== "string") break;
       after = data.last_id;
     }
-    catalog.clear();
-    for (const model of found) catalog.set(model.info.id, model);
+    return found;
+  }
+
+  /** The live list; when Claude cannot be asked, the saved list (and modelListProblem() says why); else the error. */
+  async function models(): Promise<ModelInfo[]> {
+    let found: ClaudeModel[];
+    try {
+      found = await readLive();
+    } catch (error) {
+      let saved: ClaudeModel[] | undefined;
+      try {
+        saved = await readSaved();
+      } catch (savedError) {
+        throw new Error(`${(error as Error).message}; and ${(savedError as Error).message}`);
+      }
+      if (saved === undefined) throw error;
+      problem = `The Claude model list is the saved one, because Claude could not be asked: ${(error as Error).message}`;
+      fillCatalog(saved);
+      return saved.map((model) => structuredClone(model.info));
+    }
+    fillCatalog(found);
+    problem = undefined;
+    try {
+      await save(found);
+    } catch (error) {
+      problem = `Could not save the Claude model list: ${(error as Error).message}`;
+    }
     return found.map((model) => structuredClone(model.info));
+  }
+
+  async function routePieces(model: string): Promise<Piece[]> {
+    const route = await signIn.prepare({ kind: "messages", model });
+    const source = { id: `signin-${signIn.id}`, label: `${signIn.label} (required by this sign-in route)` };
+    return route.routeBlocks.map((text) => ({ text, source }));
   }
 
   return {
@@ -155,6 +248,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
     label: "Claude",
     models,
     knownModels: () => [...catalog.values()].map((model) => structuredClone(model.info)),
+    modelListProblem: () => problem,
+    routePieces,
     send: (request, signal) => send(request, signal),
   };
 }

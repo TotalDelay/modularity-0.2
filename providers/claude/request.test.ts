@@ -104,3 +104,58 @@ test("a picture that cannot be read makes the request fail with the reason", asy
     /ENOENT/,
   );
 });
+
+test("assistant messages are ordered thinking, text, tool calls, keeping the order within each", async () => {
+  const body = await buildBody(plainRequest({
+    messages: [{
+      role: "assistant",
+      content: [
+        { type: "text", text: "first text" },
+        { type: "toolCall", id: "t1", name: "a", input: {} },
+        { type: "thinking", text: "think", signature: "s1" },
+        { type: "text", text: "second text" },
+        { type: "toolCall", id: "t2", name: "b", input: {} },
+      ],
+    }],
+  }), [], undefined);
+  assert.deepEqual(body.messages[0]!.content.map((b) => b.type === "text" ? b.text : b.type === "tool_use" ? b.id : b.type), [
+    "thinking",
+    "first text",
+    "second text",
+    "t1",
+    "t2",
+  ]);
+});
+
+test("a message's pin marks its last block that can carry one, or the nearest block before it", async () => {
+  const body = await buildBody(plainRequest({
+    pieces: [{ text: "Rules", source: { id: "r", label: "R" } }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Q1" }], cachePin: "1h" },
+      { role: "assistant", content: [{ type: "text", text: "A1" }, { type: "thinking", text: "later thought", signature: "s" }] },
+      { role: "user", content: [{ type: "toolResult", callId: "t", content: [{ type: "text", text: "out" }] }, { type: "text", text: "Q2" }], cachePin: "5m" },
+      { role: "assistant", content: [{ type: "thinking", text: "only thought", signature: "s2" }], cachePin: "5m" },
+    ],
+  }), [], undefined);
+  const marked = JSON.stringify(body.messages);
+  assert.deepEqual(body.messages[0]!.content, [{ type: "text", text: "Q1", cache_control: { type: "ephemeral", ttl: "1h" } }]);
+  assert.deepEqual(body.messages[2]!.content[1], { type: "text", text: "Q2", cache_control: { type: "ephemeral", ttl: "5m" } });
+  assert.equal(marked.split("cache_control").length - 1, 2, "the thinking-only message's pin falls on Q2, already marked");
+  assert.equal(body.system[0]!.cache_control, undefined);
+
+  const first = await buildBody(plainRequest({
+    pieces: [{ text: "Rules", source: { id: "r", label: "R" } }],
+    messages: [{ role: "user", content: [{ type: "text", text: "" }], cachePin: "1h" }],
+  }), [], undefined);
+  assert.deepEqual(first.system, [{ type: "text", text: "Rules", cache_control: { type: "ephemeral", ttl: "1h" } }]);
+  assert.deepEqual(first.messages, []);
+});
+
+test("more than 4 pins is refused with a message, never dropped", async () => {
+  const pin = (n: number) => ({ text: `P${n}`, source: { id: `p${n}`, label: `P${n}` }, cachePin: "5m" as const });
+  await assert.doesNotReject(buildBody(plainRequest({ pieces: [pin(1), pin(2), pin(3), pin(4)] }), [], undefined));
+  await assert.rejects(
+    buildBody(plainRequest({ pieces: [pin(1), pin(2), pin(3)], messages: [{ role: "user", content: [{ type: "text", text: "Hi" }], cachePin: "5m" }, { role: "assistant", content: [{ type: "text", text: "Yo" }], cachePin: "5m" }] }), [], undefined),
+    /Claude takes at most 4 cache pins in one request; this one has 5\. Remove 1\./,
+  );
+});
