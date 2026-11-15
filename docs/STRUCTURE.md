@@ -198,14 +198,23 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   changes; a dragged box keeps its place until its stored place comes back; `dispose()` stops all drawing.
   `module-box.ts` (frame, drag by the head, rename, menu, delete with one confirmation), `context-body.ts` (files,
   add, the whole-module port, file rows to drag), `file-editor.ts` (editor, Ctrl+S, unsaved guard, the selected-lines
-  handle), `agent-body.ts` (provider, model, effort only, as menus from `agent-menus.ts`; a pick is saved at once and shown while
-  saving; the rules in `agent-choices.ts`, tested in node: an off provider stays offered and links to the providers'
-  set-up, a model or effort the lists do not offer stays the agent's value and is said, never changed on its own),
+  handle), `agent-body.ts` (provider, model, effort and the conversation pin, as menus from `agent-menus.ts`; a pick is saved at
+  once and shown while saving, the conversation pin through `PUT /modules/:id/conversation-pin`, "5 m (default)" while the agent
+  has none of its own; the rules in `agent-choices.ts`, tested in node: an off provider stays offered and links to the providers'
+  set-up and is said once, under the provider (the model menu then only says "models show once the provider is set up"),
+  a model or effort the lists do not offer stays the agent's value and is said, never changed on its own),
   `what-it-gets.ts` (the full assembled context; first what the sign-in route puts before the pieces, read per Claude agent
   in `data.ts` from GET /providers/claude/route-pieces, with its own totals line; its error small; reorder by
-  dragging a group), `wires.ts` + `wire-report.ts` (lines, labels that never cover each other), `wire-text.ts` (one
-  wire's exact text, remove), `wire-drag.ts` (drawing a new wire), `adder.ts` (the +), `pieces.ts` (a piece under its
+  dragging a group; a pin mark after the piece each pin sits on, the conversation pin last, pin problems: blocking ones in red),
+  `wires.ts` + `wire-report.ts` (lines, labels that never cover each other), `wire-pin.ts` (the pin part of a label: box menu
+  none / 5 m / 1 h, the pin mark, "warm 54m" for the newest warm model or "cold" with the reason on hover and in the menu,
+  "not sent", the wire's pin problems), `wire-text.ts` (one wire's exact text, its pin mark, remove), `wire-drag.ts` (drawing a new wire), `adder.ts` (the +), `pieces.ts` (a piece under its
   thin source header), `logic.ts` (the plain rules, tested in node: label words, sizes, selection to lines, order).
+  Cache pins: `pin-logic.ts` (tested in node: countdown words, warmth now (a warm pin whose time is up reads "cold: the time
+  ran out" by itself), a label's pin words, which pin problems go where, the conversation pin menu) and `pin-marks.ts` (the
+  pin marks, classes `pm-`, style `style/pins.css`, also used by the Chat view; model names from the provider lists).
+  The view has one clock (`ctx.onTick`, every second while the view lives) for the countdowns; warmth is read again with
+  the assembly after warmth.changed, wires.changed, module.changed and reconnection.
   `mountContextView(main, environment, { focusModule, openProviders })` points a module out once drawn (the Chat view's agent link);
   `openProviders` opens the providers' set-up (the agent's "Set up providers" link).
 - `ui/testing/`: node scripts that drive a headless Chromium (not page code; `ui.test.ts` skips them).
@@ -217,7 +226,9 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   `node ui/testing/walk-context-view.ts [--keep]` (about a minute; not part of `./check`).
   `walk-chat-view.ts` (+ `walk-provider-setup.ts`) walks the Chat view and the provider set-up the same way, on a
   `test-instance.ts` instance (`--no-resume --fake-provider`, clean environment, home folder inside the temp folder):
-  `node ui/testing/walk-chat-view.ts [--keep]`. `browser.ts` also has `wheel(target, deltaY)`.
+  `node ui/testing/walk-chat-view.ts [--keep]`. `browser.ts` also has `wheel(target, deltaY)` and `shot(file, clip?)` (a close-up).
+  The context walk also sets pins from the labels and the agent, sends through the routes, and checks warmth live
+  (written, read, the time running out on the page's own clock, the text changed), the refusals and "not sent".
 
 **The Chat view and the provider set-up (job chat-page).**
 - `ui/chat-view/` (classes `ch-`): `view.ts` (sessions of the environment on the left, newest change first, "New
@@ -231,8 +242,9 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   `follower.ts` (U1, U2, U7, U8: follow only at the bottom, keep the first block in view, Back to bottom), `composer.ts`
   (U9–U12: twin-measured growth, own undo, draft to the app after 300 ms and to local storage at once, Enter / Shift+Enter
   / Ctrl+J, `/stop`, pictures by paste, drop or button as base64 with `[image #N]` tags), `what-was-sent.ts` (a call's
-  `routePieces` first, labelled as added by the sign-in (none in older call files), then its pieces under the "What it gets" piece look, tools,
-  messages sent, usage), `agent-line.ts` (agent, provider, model, effort named by the provider lists' labels, provider readiness; link to the Context logic view).
+  `routePieces` first, labelled as added by the sign-in (none in older call files), then its pieces under the "What it gets" piece look
+  with a pin mark after each piece the call sent with a cache pin, tools, messages sent (and the conversation pin on the last
+  of them, from the call's `pins`), usage), `agent-line.ts` (agent, provider, model, effort named by the provider lists' labels, provider readiness; link to the Context logic view).
 - The page counts a session as working from the moment a send leaves until its answer comes back (the app may say
   "idle" for a moment first); that state never shows "Idle" in between.
 - `ui/provider-setup/` (classes `ps-`): `panel.ts`, the stand-in place opened by the bar line's "Providers" button,
@@ -419,7 +431,8 @@ Live events of this part (besides the session events below, which carry `session
   plusConversation, sent, piecesFingerprint, warmth }`. Problems `{ code, wireId, message, blocksCall }`: too-many-pins
   (names those past the limit), pin-order (a 1 h pin after a 5 m one), pin-too-short (certain, or "probably" with the
   number used), pins-ignored ("Gemini does not take cache pins; pins are ignored for this agent."), pins-unchecked,
-  pin-caches-nothing. `refusalOf(pins)`: the words of the blocking ones; the turn refuses the call with exactly them.
+  pin-caches-nothing. pins-ignored only when the user placed a pin himself (a wire pin, or a conversation pin he set); a default
+  conversation pin on a provider without pins is no problem (the page shows it greyed, "not sent"). `refusalOf(pins)`: the words of the blocking ones; the turn refuses the call with exactly them.
   `report.totals` also has `pins` and `pinProblems`.
 
 ## Cache warmth (`core/cache/`)

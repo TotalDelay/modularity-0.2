@@ -47,7 +47,8 @@ test("model menu: labels with ids, loading, the server's words, a model no longe
   assert.deepEqual([loading.button, loading.items, loading.notes], ["claude-made-up-5", null, [{ text: "loading models", kind: "quiet" }]]);
 
   const off = modelView(settings("gemini", "gemini-made-up", "low"), { state: "failed", message: "Gemini is off; choose a sign-in for it in the settings first", status: 409 });
-  assert.deepEqual([off.button, off.notes], ["gemini-made-up", [{ text: "Gemini is off; choose a sign-in for it in the settings first", kind: "quiet" }]]);
+  // The provider's own line says it is off; the model menu says it only quietly, without the server's words again.
+  assert.deepEqual([off.button, off.notes], ["gemini-made-up", [{ text: "models show once the provider is set up", kind: "quiet" }]]);
   const broken = modelView(settings("claude", "claude-made-up-5", "low"), { state: "failed", message: "The model list of Claude could not be read: 401", status: 502 });
   assert.deepEqual(broken.notes, [{ text: "The model list of Claude could not be read: 401", kind: "problem" }]);
 

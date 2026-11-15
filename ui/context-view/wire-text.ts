@@ -8,6 +8,8 @@ import type { ViewContext } from "./context.ts";
 import { deliveryText, sizeText, wireSize } from "./logic.ts";
 import { pieceElement } from "./pieces.ts";
 import { wireReportOf } from "./wire-report.ts";
+import { notSentWords, pinMarkHead } from "./pin-logic.ts";
+import { sentPinMark } from "./pin-marks.ts";
 
 export type WireText = { wireId: string; element: HTMLElement; update(at: { x: number; y: number } | null): void; close(): void };
 
@@ -49,7 +51,8 @@ export function openWireText(ctx: ViewContext, wireId: string, onClose: () => vo
     element.style.top = `${at.y + 26}px`;
     setText(title, `Wire ${wire.position + 1} into ${ctx.labelOf(wire.to)}: ${deliveryText(wire.delivers, ctx.fileCountOf(wire.from))}`);
     const found = wireReportOf(data, wire);
-    const next = JSON.stringify([found?.report, found?.report.pieces.map((piece) => found.assembly.pieces[piece.index]?.text)]);
+    const next = JSON.stringify([found?.report, found?.report.pieces.map((piece) => found.assembly.pieces[piece.index]?.text),
+      found?.assembly.report.pins.list.find((item) => item.wireId === wireId)?.coversTokens, found?.assembly.report.pins.takesPins]);
     if (next === signature) return;
     signature = next;
     if (!found) {
@@ -62,7 +65,13 @@ export function openWireText(ctx: ViewContext, wireId: string, onClose: () => vo
     setText(size, sizeText(total.characters, total.estimatedTokens));
     problems.replaceChildren(...found.report.problems.map((problem) => el("div", { class: "cx-wt-problem" }, problem.message)));
     const label = found.report.source.found ? found.report.source.label : found.report.source.id;
-    pieces.replaceChildren(...found.report.pieces.map((piece) => pieceElement(label, piece, found.assembly.pieces[piece.index]?.text ?? "")));
+    // A pin on this wire sits after its last piece: its mark there (its warmth is on the label above).
+    const pin = found.assembly.report.pins.list.find((item) => item.kind === "wire" && item.wireId === wireId) ?? null;
+    pieces.replaceChildren(...found.report.pieces.flatMap((piece) => [
+      pieceElement(label, piece, found.assembly.pieces[piece.index]?.text ?? ""),
+      ...(pin && pin.afterPiece === piece.index
+        ? [sentPinMark(pinMarkHead(pin), pin.sent ? undefined : notSentWords(found.assembly.report.pins))] : []),
+    ]));
     if (found.report.pieces.length === 0) pieces.append(el("div", { class: "cx-group-empty" }, "This wire sends nothing."));
   }
 

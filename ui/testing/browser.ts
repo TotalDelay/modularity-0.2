@@ -42,7 +42,8 @@ export type Page = {
   key(key: "Enter" | "Escape" | "Tab" | "Backspace", modifiers?: number): Promise<void>;
   /** Ctrl + a letter (say "s"). */
   ctrl(letter: string): Promise<void>;
-  shot(file: string): Promise<string>;
+  /** A screenshot of the page, or only of `clip` (page coordinates, say from rect(), with some room around). */
+  shot(file: string, clip?: { left: number; top: number; width: number; height: number }): Promise<string>;
   close(): Promise<void>;
 };
 
@@ -246,9 +247,10 @@ export async function launchBrowser(options: { folder: string; width?: number; h
         await call("Input.dispatchKeyEvent", { type: "keyUp", ...base });
         await sleep(120);
       },
-      async shot(file) {
+      async shot(file, clip) {
         await toFront();
-        const { data } = await call("Page.captureScreenshot", { format: "png" }) as { data: string };
+        const area = clip ? { clip: { x: Math.max(0, clip.left), y: Math.max(0, clip.top), width: clip.width, height: clip.height, scale: 1 } } : {};
+        const { data } = await call("Page.captureScreenshot", { format: "png", ...area }) as { data: string };
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, Buffer.from(data, "base64"));
         return file;

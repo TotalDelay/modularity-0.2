@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 // The wires on the canvas: a line from the source to the agent with a small label on it saying what
-// it delivers and its size (or its problem, in the error colour). Wire ends are spread along the
+// it delivers and its size (or its problem, in the error colour), and its cache pin (wire-pin.ts). Wire ends are spread along the
 // edges; into an agent they follow the wires' order, so the canvas shows the order too. Lines and
 // labels are kept per wire and only changed when they differ (CARRY-OVER U4).
 import { el, setClass, setText, svg } from "../lib/dom.ts";
@@ -9,9 +9,11 @@ import type { ViewContext } from "./context.ts";
 import { rectInWorld } from "./context.ts";
 import type { ModuleBox } from "./module-box.ts";
 import { labelPlaces, spreadAlong, wireCurve } from "./logic.ts";
+import { wireLabel } from "./wire-report.ts";
+import { createWirePin } from "./wire-pin.ts";
+import type { WirePin } from "./wire-pin.ts";
 
 const LABEL_GAP = 4;
-import { wireLabel } from "./wire-report.ts";
 
 export type WireLayer = {
   lines: SVGSVGElement;
@@ -27,7 +29,7 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
   const lines = svg("svg", { class: "cx-wires" });
   const labels = el("div", { class: "cx-labels" });
   const drawn = new Map<string, {
-    path: SVGPathElement; label: HTMLElement; what: HTMLElement; detail: HTMLElement;
+    path: SVGPathElement; label: HTMLElement; what: HTMLElement; detail: HTMLElement; pin: WirePin;
     /** The middle of the wire, and where its label's middle ended up. */
     middle: { x: number; y: number }; place: { x: number; y: number };
   }>();
@@ -41,14 +43,16 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
     const path = svg("path", { class: "cx-wire", "data-wire": wire.id });
     const what = el("span", { class: "cx-wl-what" });
     const detail = el("span", { class: "cx-wl-detail" });
-    const label = el("button", { class: "cx-wire-label", type: "button", "data-wire": wire.id, title: "Show exactly what this wire delivers" }, what, detail);
-    label.addEventListener("click", () => ctx.openWireText(wire.id));
+    const open = el("button", { class: "cx-wl-open", type: "button", "data-test": "wire-open", title: "Show exactly what this wire delivers" }, what, detail);
+    const pin = createWirePin(ctx, wire.id);
+    const label = el("div", { class: "cx-wire-label", "data-wire": wire.id }, open, pin.element);
+    open.addEventListener("click", () => ctx.openWireText(wire.id));
     // Hovering a label lights up its line, so a label that slid aside is still clearly its wire's.
     label.addEventListener("pointerenter", () => path.classList.add("cx-lit"));
     label.addEventListener("pointerleave", () => path.classList.remove("cx-lit"));
     lines.append(path);
     labels.append(label);
-    const entry = { path, label, what, detail, middle: { x: 0, y: 0 }, place: { x: 0, y: 0 } };
+    const entry = { path, label, what, detail, pin, middle: { x: 0, y: 0 }, place: { x: 0, y: 0 } };
     drawn.set(wire.id, entry);
     return entry;
   }
@@ -106,8 +110,11 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
       const words = wireLabel(data, wire, ctx.fileCountOf);
       setText(entry.what, words.what);
       setText(entry.detail, words.detail);
-      setClass(entry.label, "cx-bad", words.bad);
-      entry.path.classList.toggle("cx-bad", words.bad);
+      // A pin problem that refuses the agent's calls makes the wire red too.
+      const bad = entry.pin.update(wire) || words.bad;
+      setClass(entry.label, "cx-bad", bad);
+      setClass(entry.label, "cx-pinned", wire.pin !== undefined);
+      entry.path.classList.toggle("cx-bad", bad);
     }
     for (const [id, entry] of drawn) {
       if (!seen.has(id)) { entry.path.remove(); entry.label.remove(); drawn.delete(id); }
@@ -129,6 +136,9 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
       if (entry.label.style.top !== top) entry.label.style.top = top;
     });
   }
+
+  // The countdowns on the labels follow the view's clock.
+  ctx.onTick((now) => { for (const entry of drawn.values()) entry.pin.tick(now); });
 
   return {
     lines, labels, draw,

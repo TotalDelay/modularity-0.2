@@ -162,6 +162,30 @@ test("Gemini takes no pins: they are ignored and said so; a provider not set up 
   assert.deepEqual(unknown.report.pins.problems.map((problem) => problem.code), ["pins-unchecked"]);
 });
 
+test("no pins taken: only pins the user placed are called ignored; the default conversation pin is no problem", async (t) => {
+  const { store, env, agent, context } = await setUp(t);
+  const notes = await context("Notes", { "n.md": "notes words\n" });
+  const wire = await store.addWire(env.id, { from: notes.id, to: agent.id, delivers: { kind: "whole" } });
+  const noPins = provider("Gemini");
+  const assembled = async (settings: { provider: string; model: string; effort: string; conversationPin?: "off" | "5m" | "1h" }) =>
+    (await assembleContext(store, env.id, agent.id, pinContextOf(settings, noPins))).report.pins;
+  const base = { provider: "gemini", model: "gemini-flash", effort: "low" };
+  // Only the default conversation pin: listed (not sent), no problem.
+  const byDefault = await assembled(base);
+  assert.deepEqual(byDefault.list.map((pin) => [pin.kind, pin.sent]), [["conversation", false]]);
+  assert.deepEqual(byDefault.conversationPin, { pin: "5m", fromDefault: true });
+  assert.deepEqual(byDefault.problems, []);
+  // The user set the conversation pin himself (even to the same 5 m): said.
+  const set = await assembled({ ...base, conversationPin: "5m" });
+  assert.deepEqual(set.problems.map((problem) => [problem.code, problem.wireId, problem.blocksCall]), [["pins-ignored", null, false]]);
+  // Off and a wire pin: said, because of the wire pin.
+  await store.setWirePin(wire.id, "5m");
+  const onWire = await assembled({ ...base, conversationPin: "off" });
+  assert.deepEqual(onWire.problems.map((problem) => problem.code), ["pins-ignored"]);
+  // A wire pin with the default conversation pin: said once.
+  assert.deepEqual((await assembled(base)).problems.map((problem) => problem.code), ["pins-ignored"]);
+});
+
 test("storage: a wire pin is kept, written as format 2 only while some wire has one, and refused when wrong", async (t) => {
   const { folder, store, env, agent, context } = await setUp(t);
   const notes = await context("Notes", { "n.md": "x\n" });

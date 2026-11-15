@@ -114,7 +114,9 @@ export function reportPins(pieces: readonly Piece[], wires: readonly WireReport[
   if (list.length > 0 && !context.providerKnown) {
     problem("pins-unchecked", null,
       `The provider "${context.provider.id}" is not set up in this app, so the cache pins cannot be checked against its rules; they are checked before every call.`, false);
-  } else if (list.length > 0 && !takes) {
+  } else if (!takes && list.some((pin) => pin.kind === "wire" || !context.conversationPinFromDefault)) {
+    // Only pins the user placed himself: a default conversation pin on a provider without pins is no problem
+    // (the screen still shows it as not sent).
     problem("pins-ignored", null, `${label} does not take cache pins; pins are ignored for this agent.`, false);
   }
   const rules = context.rules;

@@ -36,6 +36,7 @@ export type ContextView = {
 
 const ROOM = 480; // empty canvas kept beyond the furthest box, so there is space to move into
 const LOAD_DELAY_MS = 30;
+const TICK_MS = 1000;
 
 /** focusModule: a module to point out once it is drawn (brought into view and marked for a moment);
  *  openProviders: opens the providers' set-up (an agent on a provider that is off links there). */
@@ -59,6 +60,23 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
   let renameNext: string | null = null;
   let wireText: WireText | null = null;
 
+  // The view's one clock: runs while something counts down, stops with the view (CARRY-OVER U14).
+  const tickers = new Set<(now: number) => void>();
+  let clock: ReturnType<typeof setInterval> | undefined;
+  function onTick(listener: (now: number) => void): () => void {
+    tickers.add(listener);
+    if (!clock && !disposed) {
+      clock = setInterval(() => {
+        const now = Date.now();
+        for (const tick of [...tickers]) tick(now);
+      }, TICK_MS);
+    }
+    return () => {
+      tickers.delete(listener);
+      if (tickers.size === 0) { clearInterval(clock); clock = undefined; }
+    };
+  }
+
   const ctx: ViewContext = {
     environmentId: () => environmentId,
     data: () => data,
@@ -71,6 +89,7 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
     startWire: (event, source) => dragNewWire(ctx, event, source, (id, message) => boxes.get(id)?.showError(message)),
     openWireText: showWireText,
     openProviders: () => options.openProviders?.(),
+    onTick,
     labelOf: (id) => data.modules.find((module) => module.id === id)?.label ?? "a missing module",
     fileCountOf: (id) => {
       const files = data.files.get(id);
@@ -256,7 +275,8 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
   }
 
   // ---- live ----
-  const CHANGES = new Set(["module.changed", "module.files.changed", "wires.changed", "layout.changed", "environment.changed"]);
+  // warmth.changed: a call changed how warm an agent's pins are; the assembly report says it anew.
+  const CHANGES = new Set(["module.changed", "module.files.changed", "wires.changed", "layout.changed", "environment.changed", "warmth.changed"]);
   const stopListening = onLiveEvent((event) => {
     if (disposed) return;
     // A sign-in change can change what the sign-in route puts before an agent's pieces.
@@ -290,6 +310,8 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
     dispose() {
       disposed = true;
       clearTimeout(timer);
+      clearInterval(clock);
+      tickers.clear();
       cancelAnimationFrame(frame);
       stopListening();
       removeEventListener("keydown", onKey);

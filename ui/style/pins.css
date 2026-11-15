@@ -1,0 +1,42 @@
+/* Cache pins: the pin part of a wire's label (cx-wl-), and pin marks between pieces (pm-), shared by the
+   Context logic view and the Chat view. A pin the provider does not take is greyed. */
+
+/* ---- the wire's label ---- */
+.cx-wl-open { display: flex; flex-direction: column; align-items: flex-start; padding: 0; background: none; border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; max-width: 100%; }
+.cx-wl-pin-part { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; padding-top: 3px; border-top: 1px dashed var(--muted); align-self: stretch; }
+.cx-wl-pin-row { display: flex; align-items: baseline; gap: var(--space-2); }
+.cx-wl-pin { display: inline-flex; align-items: baseline; gap: var(--space-1); padding: 0 var(--space-1); margin-left: calc(-1 * var(--space-1)); background: none;
+  border: 1px solid transparent; font: inherit; color: var(--accent); cursor: pointer; white-space: nowrap; }
+.cx-wl-pin:hover, .cx-wl-pin.on { border-color: var(--muted); color: var(--accent-hi); }
+.cx-wl-pin-none { color: var(--fg-dark); }
+.cx-wl-pin-none:hover, .cx-wl-pin-none.on { color: var(--fg); }
+.cx-wl-pin-arrow { font-size: var(--text-tiny); line-height: 1; opacity: .8; }
+.cx-wl-pin-saving { opacity: .6; }
+.cx-wl-warm { color: var(--fg-light); white-space: nowrap; cursor: default; }
+.cx-wl-warm:empty { display: none; }
+.cx-wl-warm-on { color: var(--bright); }
+.cx-wl-pin-problems:empty { display: none; }
+.cx-wl-pin-problems { display: flex; flex-direction: column; gap: 2px; }
+.cx-wire-label .pm-problem { font-family: var(--sans); }
+.cx-wire-label.cx-bad .cx-wl-warm { color: var(--fg-dark); }
+
+/* ---- a pin mark between pieces ---- */
+.pm-mark { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) 0 var(--space-1) var(--space-2); border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-darker)); user-select: none; }
+.pm-head { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-small); color: var(--accent); line-height: 1.45; }
+.pm-sign { flex: none; }
+.pm-words { min-width: 0; overflow-wrap: anywhere; }
+.pm-lines { display: flex; flex-direction: column; gap: 1px; padding-left: calc(var(--space-2) + 0.7em); }
+.pm-line { font-family: var(--mono); font-size: var(--text-tiny); line-height: 1.5; color: var(--fg-light); overflow-wrap: anywhere; }
+.pm-line.pm-warm { color: var(--bright); }
+.pm-problem { font-size: var(--text-tiny); line-height: 1.45; color: var(--fg-light); overflow-wrap: anywhere; }
+.pm-problem.pm-blocking { color: var(--red); }
+.pm-mark > .pm-problem { padding-left: calc(var(--space-2) + 0.7em); }
+.pm-mark.pm-unsent { border-left-color: var(--fg-dark); background: var(--bg-darker); }
+.pm-mark.pm-unsent .pm-head { color: var(--fg-dark); }
+
+/* ---- What it gets: the conversation pin last, quiet problems ---- */
+.cx-gets-conversation { display: flex; flex-direction: column; gap: var(--space-2); }
+.cx-gets-conversation-note { font-size: var(--text-tiny); color: var(--fg-dark); }
+.cx-gets-problem.cx-gets-quiet { color: var(--fg-light); }
+.cx-gets-problems-list.cx-gets-problems-quiet { border-color: var(--muted); background: var(--bg-darker); }
