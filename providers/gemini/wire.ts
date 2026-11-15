@@ -47,8 +47,8 @@ export type GeminiUsage = {
 
 /** One streamed answer chunk. */
 export type GeminiResponse = {
-  candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string; finishMessage?: string }[];
-  promptFeedback?: { blockReason?: string };
+  candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string; finishMessage?: string; safetyRatings?: unknown }[];
+  promptFeedback?: { blockReason?: string; blockReasonMessage?: string; safetyRatings?: unknown };
   usageMetadata?: GeminiUsage;
 };
 
