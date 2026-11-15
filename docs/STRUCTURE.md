@@ -49,6 +49,7 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 - `providers/claude/claude.ts`: `createClaudeProvider({ signIn, fetch?, baseUrl?, modelListFile? })` with a sign-in piece from
   `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
   or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
+- `providers/gemini/gemini.ts`: `createGeminiProvider({ signIn })` with a route from `signin-official/official.ts` (`createOfficialSignIn({ dataFolder })`, key in `<data>/secrets/gemini-api-key.json` or `GEMINI_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ dataFolder })`, login via `login.ts` `startLogin`); `translate.ts` and `stream.ts` are shared by both routes, `route.ts` is what a route provides.
 
 ### Adding a provider
 
