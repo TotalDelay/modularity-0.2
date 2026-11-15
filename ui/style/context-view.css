@@ -120,12 +120,27 @@
 
 /* ---------- an agent module ---------- */
 .cx-in-area { display: flex; flex-direction: column; }
-.cx-fields { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-3) var(--space-3) var(--space-2); }
-.cx-field { display: contents; }
-.cx-field-input { height: var(--field-height); padding: 0 var(--space-2); background: var(--bg-dark); border: 1px solid var(--muted); color: var(--bright); outline: 0;
-  font-family: var(--mono); font-size: var(--text-code); min-width: 0; }
-.cx-field-input:focus { border-color: var(--fg-dark); }
-.cx-field-input::placeholder { color: var(--fg-dark); font-family: var(--sans); font-size: var(--text-tiny); }
+.cx-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-3) var(--space-2); }
+.cx-field-label { line-height: var(--field-height); }
+.cx-field-cell { min-width: 0; max-width: var(--field-width); display: flex; flex-direction: column; gap: 2px; }
+/* a menu's button: the agent's value, opening the box menu straight under it */
+.cx-pick { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--field-height); padding: 0 var(--space-2); background: var(--bg-dark);
+  border: 1px solid var(--muted); color: var(--bright); font-size: var(--text-small); text-align: left; }
+.cx-pick:hover { border-color: var(--fg-dark); }
+.cx-pick.on, .cx-pick:focus-visible { border-color: var(--fg-light); outline: 0; }
+.cx-pick-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-pick-arrow { flex: none; font-size: var(--text-small); line-height: 1; color: var(--fg-light); }
+.cx-pick.cx-pick-empty .cx-pick-text { color: var(--fg-dark); }
+.cx-pick.cx-pick-none { cursor: default; color: var(--fg-light); }
+.cx-pick.cx-pick-none .cx-pick-arrow { visibility: hidden; }
+.cx-notes:empty { display: none; }
+.cx-notes { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.cx-note { font-size: var(--text-tiny); line-height: 1.4; color: var(--fg-light); overflow-wrap: anywhere; }
+.cx-note-code { font-family: var(--mono); color: var(--fg-dark); }
+.cx-note-warn { color: var(--accent); }
+.cx-note-problem { color: var(--red); }
+.cx-link { font-size: var(--text-tiny); color: var(--fg-light); border-bottom: 1px solid var(--muted); line-height: 1.4; }
+.cx-link:hover { color: var(--bright); border-bottom-color: var(--accent); }
 .cx-field-error { padding: 0 var(--space-3) var(--space-2); color: var(--red); font-size: var(--text-small); }
 .cx-gets-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3) var(--space-3); }
 .cx-gets-toggle { height: var(--field-height); padding: 0 var(--space-2); flex: none; }
@@ -138,6 +153,12 @@
 .cx-gets { border-top: 1px solid var(--line); display: flex; flex-direction: column; }
 .cx-gets-top { padding: var(--space-3) var(--space-3) var(--space-2); border-bottom: 1px solid var(--line); background: var(--bg-dark); }
 .cx-gets-totals { font-family: var(--mono); font-size: var(--text-small); color: var(--bright); cursor: help; }
+.cx-gets-route-total, .cx-gets-all-total { cursor: default; color: var(--fg-light); }
+.cx-gets-all-total { color: var(--bright); }
+.cx-gets-route-note { font-size: var(--text-tiny); color: var(--fg-light); margin-top: 2px; overflow-wrap: anywhere; }
+/* what the sign-in route puts first: the look of the Chat view's "What was sent" */
+.cx-route { display: flex; flex-direction: column; gap: var(--space-3); }
+.cx-route-piece .cx-piece-head { color: var(--accent); border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .cx-gets-note { font-size: var(--text-tiny); color: var(--fg-dark); margin-top: 2px; }
 .cx-gets-scroll { position: relative; max-height: var(--gets-height); overflow: auto; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
 .cx-gets-problems-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3);

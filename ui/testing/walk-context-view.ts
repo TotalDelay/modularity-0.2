@@ -1,76 +1,37 @@
 // Walks the whole path of the Context logic view in a headless browser with real pointer events,
-// on a test instance (its own temp data folder and port), checking the page and the stored data
-// at each step and the page's console for errors. Screenshots go to <folder>/shots/.
+// on a test instance started with --no-resume --fake-provider (its own temp data folder under ~/.cache,
+// a free port, an environment with no keys and a home folder inside the temp folder, so nothing of this
+// machine is read), checking the page and the stored data at each step and the page's console for
+// errors. Screenshots go to <folder>/shots/.
 //
 //   node ui/testing/walk-context-view.ts [--keep]     (about a minute; needs /usr/bin/chromium or google-chrome-stable)
 //
 // --keep leaves the test instance running at the end (to look at it on the test screen) and prints
 // its address, data folder and pid; stop it with `kill <pid>` and remove the folder afterwards.
-import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+//
+// What a sign-in route puts before the pieces cannot come from the fake provider (it has no route), so
+// those steps stand in for the app's answer to GET /providers/claude/route-pieces inside the page.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { launchBrowser, sleep } from "./browser.ts";
 import type { Page } from "./browser.ts";
+import { createTestInstance } from "./test-instance.ts";
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const keep = process.argv.includes("--keep");
 // Test data stays out of /tmp (docs/CARRY-OVER.md X8).
 const folder = fs.mkdtempSync(path.join(os.homedir(), ".cache", "modularity-tests-"));
 const dataDir = path.join(folder, "data");
+const home = path.join(folder, "home");
 const shots = path.join(folder, "shots");
 fs.mkdirSync(dataDir, { recursive: true });
+fs.mkdirSync(home, { recursive: true });
 
-async function freePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-let server: ChildProcess | null = null;
-const running = (): ChildProcess | null => server;
-const logFile = path.join(folder, "instance.log");
-/** Starts the instance; its output goes to instance.log (so it can keep running after this script with --keep). */
-async function startServer(port: number): Promise<string> {
-  const log = fs.openSync(logFile, "a");
-  const child = spawn(process.execPath, [path.join(REPO, "server/main.ts"), "--data", dataDir, "--port", String(port)], { stdio: ["ignore", log, log], detached: true });
-  fs.closeSync(log);
-  server = child;
-  const address = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`The test instance ended (${child.exitCode}): ${fs.readFileSync(logFile, "utf8")}`);
-    const answer = await fetch(`${address}/health`).then((response) => response.ok, () => false);
-    if (answer) return address;
-    if (Date.now() > deadline) throw new Error(`The test instance did not start: ${fs.readFileSync(logFile, "utf8")}`);
-    await sleep(100);
-  }
-}
-async function stopServer(): Promise<void> {
-  const child = running();
-  if (!child || child.exitCode !== null) return;
-  const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  child.kill("SIGTERM");
-  await ended;
-}
-
-const port = await freePort();
-const url = await startServer(port);
-async function call<T = Record<string, any>>(method: string, address: string, body?: unknown): Promise<T> {
-  const response = await fetch(url + address, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
-  const data = await response.json();
-  if (!response.ok) throw new Error(`${method} ${address}: ${response.status} ${JSON.stringify(data)}`);
-  return data as T;
-}
+const instance = createTestInstance({ dataDir, home, logFile: path.join(folder, "instance.log") });
+const url = await instance.start();
+const call = instance.call;
+const stopServer = instance.stop;
 
 const browser = await launchBrowser({ folder });
 const pages: { name: string; page: Page }[] = [];
@@ -134,16 +95,78 @@ try {
     assert.deepEqual(positions[writer], { x: 1232, y: 64 });
   });
 
-  await step("agent fields: provider, model, effort only", async () => {
-    for (const [field, value] of [["provider", "claude"], ["model", "claude-sonnet-5"], ["effort", "high"]] as const) {
-      await a.click(`[data-module=${writer}] [data-field=${field}]`);
-      await a.type(value);
-      await a.key("Enter");
+  // ---- the agent's menus ----
+  const q = JSON.stringify;
+  const inWriter = (selector: string) => `[data-module=${writer}] ${selector}`;
+  const shown = (field: string) => text(a, inWriter(`[data-field=${field}] .cx-pick-text`));
+  const notesOf = (field: string) => texts(a, inWriter(`[data-notes=${field}] > *`));
+  const openMenu = async (field: string, firstLabel: string) => {
+    await a.click(inWriter(`[data-field=${field}]`));
+    await a.waitFor(`document.querySelector(${q(`.bm-row[data-label=${q(firstLabel)}]`)})`, `the ${field} menu`);
+  };
+  const pick = async (field: string, label: string) => {
+    await openMenu(field, label);
+    await a.click(`.bm-row[data-label=${q(label)}]`);
+    await a.waitFor("!document.querySelector('.boxmenu')", "the menu to close");
+  };
+  const menuRows = () => a.eval<string[][]>(`[...document.querySelectorAll('.bm-row')].map((row) => [row.dataset.label, row.querySelector('em')?.textContent ?? "", row.querySelector('.bm-box.on') ? "chosen" : ""])`);
+  const storedSettings = async (expected: { provider: string; model: string; effort: string }, what: string) => {
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      const { module } = await call("GET", `/modules/${writer}`);
+      if (JSON.stringify(module.settings) === JSON.stringify(expected)) return;
+      if (Date.now() > deadline) assert.deepEqual(module.settings, expected, what);
+      await sleep(80);
     }
-    await sleep(300);
-    const { module } = await call("GET", `/modules/${writer}`);
-    assert.deepEqual(module.settings, { provider: "claude", model: "claude-sonnet-5", effort: "high" });
-    assert.equal(await a.eval(`document.querySelectorAll('[data-module=${writer}] textarea').length`), 0, "no prompt field on an agent");
+  };
+
+  await step("agent menus: every provider with its state, then a model and an effort", async () => {
+    assert.equal(await a.eval(`document.querySelectorAll(${q(inWriter(".cx-body input"))}).length + document.querySelectorAll(${q(inWriter(".cx-body textarea"))}).length`), 0, "no text fields and no prompt field on an agent");
+    assert.equal(await shown("provider"), "Choose");
+    assert.equal(await shown("model"), "Choose a provider first");
+    await openMenu("provider", "Claude");
+    assert.deepEqual(await menuRows(), [["Claude", "off", ""], ["Gemini", "off", ""], ["Fake (test only)", "ready", ""], ["Set up providers", "", ""]]);
+    await a.shot(path.join(shots, "provider-menu.png"));
+    await a.click('.bm-row[data-label="Fake (test only)"]');
+    await storedSettings({ provider: "fake", model: "", effort: "" }, "the provider saved at once");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => e.textContent === "no model chosen: pick one")`, "the model note");
+    await openMenu("model", "Fake model");
+    assert.deepEqual(await menuRows(), [["Fake model", "fake-model", ""]]);
+    assert.equal(await a.eval("getComputedStyle(document.querySelector('.bm-row em')).textTransform"), "none", "the id is shown as written");
+    await a.shot(path.join(shots, "model-menu.png"));
+    await a.click('.bm-row[data-label="Fake model"]');
+    await storedSettings({ provider: "fake", model: "fake-model", effort: "" }, "the model saved at once");
+    await a.waitFor(`document.querySelector(${q(inWriter("[data-field=model] .cx-pick-text"))}).textContent === "Fake model"`, "the model's label");
+    assert.deepEqual(await notesOf("model"), ["fake-model"], "the id small under the label");
+    assert.deepEqual(await notesOf("effort"), ["no effort chosen: pick one"]);
+    await openMenu("effort", "low");
+    assert.deepEqual(await menuRows(), [["low", "", ""], ["medium", "", ""], ["high", "", ""]]);
+    await a.shot(path.join(shots, "effort-menu.png"));
+    await a.click('.bm-row[data-label="medium"]');
+    await storedSettings({ provider: "fake", model: "fake-model", effort: "medium" }, "the effort saved at once");
+    await a.waitFor(`document.querySelector(${q(inWriter("[data-notes=effort]"))}).children.length === 0`, "the effort note to go");
+    assert.equal(await shown("effort"), "medium");
+    await openMenu("effort", "medium");
+    assert.deepEqual((await menuRows()).find((row) => row[0] === "medium"), ["medium", "", "chosen"], "the chosen effort in the accent colour");
+    await a.key("Escape");
+    await a.waitFor("!document.querySelector('.boxmenu')", "Esc to close the menu");
+  });
+
+  await step("a model no longer in the list stays shown; an effort the model does not offer is said, not changed", async () => {
+    // Changed elsewhere (another page, or by hand): the page follows live.
+    await call("PUT", `/modules/${writer}/settings`, { settings: { provider: "fake", model: "fake-model-old", effort: "max" } });
+    await a.waitFor(`document.querySelector(${q(inWriter("[data-field=model] .cx-pick-text"))}).textContent === "fake-model-old"`, "the page to follow");
+    assert.deepEqual(await notesOf("model"), ["not in the provider's list"]);
+    assert.equal(await shown("effort"), "max");
+    assert.deepEqual(await notesOf("effort"), ["efforts show for a model from the list"]);
+    await a.shot(path.join(shots, "model-not-in-list.png"));
+    await pick("model", "Fake model");
+    await storedSettings({ provider: "fake", model: "fake-model", effort: "max" }, "the effort is not changed on its own");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=effort] > *"))})].some((e) => e.textContent === "“max” is not offered by Fake model: pick one")`, "the effort note");
+    await a.shot(path.join(shots, "effort-not-offered.png"));
+    await pick("effort", "high");
+    await storedSettings({ provider: "fake", model: "fake-model", effort: "high" }, "the new effort");
+    await a.waitFor(`document.querySelector(${q(inWriter("[data-notes=effort]"))}).children.length === 0`, "the effort note to go");
   });
 
   const writeFile = async (name: string, content: string) => {
@@ -221,6 +244,94 @@ try {
     const assembly = await call("GET", `/environments/${environmentId}/assembly/${writer}`);
     assert.deepEqual(await texts(a, "[data-test=gets-panel] .cx-piece-text"), assembly.pieces.map((piece: { text: string }) => piece.text));
   });
+
+  // The app's deliberate answer for the models of a provider that is off (409, its words shown on the
+  // page) is logged by the browser as a failed resource; that one line, and only it, is expected here.
+  const offModels = /status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/providers\/(claude|gemini)\/models$/;
+  await step("a provider that is off: still offered, marked off, the model kept, a link to the set-up", async () => {
+    await pick("provider", "Claude");
+    await storedSettings({ provider: "claude", model: "fake-model", effort: "high" }, "the provider saved, model and effort kept");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => e.textContent === "Claude is off; choose a sign-in for it in the settings first")`, "the server's words about the models");
+    assert.equal(await shown("provider"), "Claude");
+    assert.deepEqual(await notesOf("provider"), ["Claude is off: choose how it signs in.", "Set up providers ›"]);
+    assert.equal(await shown("model"), "fake-model", "the current model is still shown");
+    const red = "rgb(211, 95, 95)";
+    assert.notEqual(await a.eval(`getComputedStyle(document.querySelector(${q(inWriter("[data-notes=model] .cx-note"))})).color`), red, "the off provider's words are quiet, not red");
+    // Claude is off, so its sign-in route adds nothing: nothing extra in What it gets.
+    assert.equal(await a.eval("document.querySelector('[data-test=gets-route]').hidden && document.querySelector('[data-test=gets-route-total]').hidden"), true);
+    await a.shot(path.join(shots, "provider-off.png"));
+    await a.click(inWriter("[data-test=set-up-providers]"));
+    await a.waitFor("!document.querySelector('[data-test=providers-panel]').hidden", "the providers' set-up to open");
+    await a.shot(path.join(shots, "providers-set-up-from-agent.png"));
+    await a.click("[data-test=providers-close]");
+    await a.waitFor("document.querySelector('[data-test=providers-panel]').hidden", "the set-up to close");
+  }, offModels);
+
+  // The page's own stand-in for the app's answer about Claude's sign-in route (the fake provider has none).
+  const routeText = "x-made-up-header: route=made-up; version=0;";
+  const standIn = async (status: number, body: unknown) => {
+    await a.eval(`(() => {
+      window.__routeAnswer = { status: ${status}, body: ${q(body)} };
+      if (window.__routeStandIn) return;
+      window.__routeStandIn = true;
+      window.__routeAsked = [];
+      const real = window.fetch;
+      window.fetch = (input, init) => {
+        const address = String(input);
+        if (!address.startsWith("/providers/claude/route-pieces")) return real(input, init);
+        window.__routeAsked.push(address);
+        return Promise.resolve(new Response(JSON.stringify(window.__routeAnswer.body), { status: window.__routeAnswer.status, headers: { "content-type": "application/json" } }));
+      };
+    })()`);
+    // Any change of the agent makes the view read again; this one changes nothing.
+    await call("PUT", `/modules/${writer}/settings`, { settings: { provider: "claude", model: "fake-model", effort: "high" } });
+  };
+
+  await step("What it gets: what the sign-in route puts first, under its own header and totals line (stand-in answer)", async () => {
+    await standIn(200, { signIn: "personal", pieces: [{ text: routeText, source: { id: "signin-personal", label: "Made-up login (required by this sign-in route)" } }] });
+    await a.waitFor("document.querySelectorAll('[data-test=gets-route] .cx-piece').length === 1", "the route's piece");
+    assert.deepEqual(await a.eval("window.__routeAsked"), ["/providers/claude/route-pieces?model=fake-model"]);
+    const heads = await texts(a, "[data-test=gets-panel] .cx-piece-source");
+    assert.equal(heads[0], "Added by the sign-in route · Made-up login (required by this sign-in route)");
+    const textsNow = await texts(a, "[data-test=gets-panel] .cx-piece-text");
+    const assembly = await call("GET", `/environments/${environmentId}/assembly/${writer}`);
+    assert.deepEqual(textsNow, [routeText, ...assembly.pieces.map((piece: { text: string }) => piece.text)], "the route's piece first, then the pieces in order");
+    const t = assembly.report.totals;
+    const chars = routeText.length;
+    const tokens = Math.ceil(chars / 4);
+    assert.equal(await text(a, "[data-test=gets-route-total]"), `Sign-in route · 1 piece · ${chars} chars · ${tokens} tokens est.`);
+    assert.equal(await text(a, "[data-test=gets-totals]"), `3 wires · 4 pieces · ${t.characters} chars · ${t.estimatedTokens} tokens est.`);
+    assert.equal(await text(a, "[data-test=gets-all-total]"), `All together · 5 pieces · ${(t.characters + chars).toLocaleString("en-US")} chars · ${t.estimatedTokens + tokens} tokens est.`);
+    assert.equal(await text(a, "[data-test=agent-route-total]"), "+ 1 piece from the sign-in route");
+    await a.eval("document.querySelector('.cx-gets-scroll').scrollTop = 0");
+    await a.shot(path.join(shots, "what-it-gets-route-piece.png"));
+  });
+
+  await step("the sign-in route cannot say (409): its words small; official route: nothing extra", async () => {
+    await standIn(409, { error: "Claude's sign-in cannot say what it adds: No Claude API key is set" });
+    await a.waitFor("!document.querySelector('[data-test=gets-route-note]').hidden", "the route's words");
+    assert.equal(await text(a, "[data-test=gets-route-note]"), "What the sign-in route adds is not known: Claude's sign-in cannot say what it adds: No Claude API key is set");
+    assert.equal(await a.eval("document.querySelector('[data-test=gets-route]').hidden && document.querySelector('[data-test=gets-route-total]').hidden"), true);
+    assert.notEqual(await a.eval("getComputedStyle(document.querySelector('[data-test=gets-route-note]')).color"), "rgb(211, 95, 95)", "not in the error colour");
+    await a.shot(path.join(shots, "what-it-gets-route-error.png"));
+    await standIn(200, { signIn: "official", pieces: [] });
+    await a.waitFor("document.querySelector('[data-test=gets-route-note]').hidden", "the words to go");
+    assert.equal(await a.eval("document.querySelector('[data-test=gets-route]').hidden && document.querySelector('[data-test=gets-all-total]').hidden"), true);
+    assert.equal(await text(a, "[data-test=agent-route-total]"), "");
+  });
+
+  await step("Gemini: its sign-in route is not asked, nothing extra; back to the fake provider", async () => {
+    const asked = (await a.eval<string[]>("window.__routeAsked")).length;
+    await pick("provider", "Gemini");
+    await storedSettings({ provider: "gemini", model: "fake-model", effort: "high" }, "Gemini saved");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => /Gemini is off/.test(e.textContent))`, "Gemini's words about the models");
+    await sleep(300);
+    assert.equal((await a.eval<string[]>("window.__routeAsked")).length, asked, "no route asked for Gemini");
+    assert.equal(await a.eval("document.querySelector('[data-test=gets-route]').hidden && document.querySelector('[data-test=gets-route-total]').hidden"), true);
+    await pick("provider", "Fake (test only)");
+    await storedSettings({ provider: "fake", model: "fake-model", effort: "high" }, "back on the fake provider");
+    await a.waitFor(`document.querySelector(${q(inWriter("[data-field=model] .cx-pick-text"))}).textContent === "Fake model"`, "the model's label again");
+  }, offModels);
 
   const b = await browser.newPage(url);
   pages.push({ name: "B", page: b });
@@ -328,7 +439,7 @@ try {
         if (record.id === writer) fs.writeFileSync(file, JSON.stringify({ ...record, label: "Writer two" }, null, 2) + "\n");
       }
     }
-    await startServer(port);
+    await instance.restart();
     await a.waitFor(`document.querySelector('[data-module=${writer}] .cx-title').textContent === 'Writer two'`, "page A to read again", 15_000);
     await b.waitFor(`document.querySelector('[data-module=${writer}] .cx-title').textContent === 'Writer two'`, "page B to read again", 15_000);
   }, /ERR_CONNECTION_REFUSED|Failed to load resource|EventSource|net::/);
@@ -346,9 +457,8 @@ try {
 } finally {
   await browser.close();
   if (keep && process.exitCode !== 1) {
-    const child = running();
-    console.log(`Kept running: ${url} (data ${dataDir}, pid ${child?.pid}). Stop with: kill ${child?.pid}; rm -rf ${folder}`);
-    child?.unref();
+    const pid = instance.keepRunning();
+    console.log(`Kept running: ${url} (data ${dataDir}, pid ${pid}). Stop with: kill ${pid}; rm -rf ${folder}`);
   } else {
     await stopServer();
     if (process.exitCode === 1) console.log(`Kept for a look: ${folder}`);

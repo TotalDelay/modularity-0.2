@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
 // "What it gets" on an agent: the complete assembled context, top to bottom, exactly as the model
-// receives it. Totals first, then every problem, then each wire's pieces in order under a thin
-// source header. Dragging a group's head changes the order of the wires; the canvas and the
+// receives it. Totals first (what the sign-in route adds on its own line), then every problem, then
+// what the sign-in route itself puts before the pieces (Claude's personal route; nothing for others),
+// then each wire's pieces in order under a thin source header. Dragging a group's head changes the order of the wires; the canvas and the
 // numbers follow. Only groups that changed are redrawn, and the group the reader is looking at
 // stays where it is on the screen (CARRY-OVER U2, U4).
 import { el, setText } from "../lib/dom.ts";
@@ -11,18 +12,48 @@ import type { ViewContext } from "./context.ts";
 import { isError } from "./data.ts";
 import { count, deliveryText, dropIndex, moveInOrder, sizeText, wireSize } from "./logic.ts";
 import { pieceElement } from "./pieces.ts";
+import { routeReports, routeTotals } from "./agent-choices.ts";
+import type { RouteAnswer } from "./agent-choices.ts";
 
 export type WhatItGets = { element: HTMLElement; update(): void; dispose(): void };
 
 export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets {
   const totals = el("div", { class: "cx-gets-totals", "data-test": "gets-totals" });
+  const routeTotal = el("div", { class: "cx-gets-totals cx-gets-route-total", "data-test": "gets-route-total", hidden: true });
+  const allTotal = el("div", { class: "cx-gets-totals cx-gets-all-total", "data-test": "gets-all-total", hidden: true });
+  const routeNote = el("div", { class: "cx-gets-route-note", "data-test": "gets-route-note", hidden: true });
+  const route = el("div", { class: "cx-route", "data-test": "gets-route", hidden: true });
   const note = el("div", { class: "cx-gets-note" }, "Below is everything this agent is sent, in order. The headers are not part of the text.");
   const problems = el("ul", { class: "cx-gets-problems-list", hidden: true });
   const message = el("div", { class: "cx-gets-message", hidden: true });
   const groups = el("div", { class: "cx-groups" });
   const dropLine = el("div", { class: "cx-drop-line", hidden: true });
-  const scroller = el("div", { class: "cx-gets-scroll" }, problems, message, groups, dropLine);
-  const element = el("div", { class: "cx-gets", "data-test": "gets-panel" }, el("div", { class: "cx-gets-top" }, totals, note), scroller);
+  const scroller = el("div", { class: "cx-gets-scroll" }, problems, route, message, groups, dropLine);
+  const element = el("div", { class: "cx-gets", "data-test": "gets-panel" }, el("div", { class: "cx-gets-top" }, routeTotal, totals, allTotal, routeNote, note), scroller);
+  let routeSignature = "";
+
+  /** What the sign-in route puts first: its pieces under the "added by the sign-in route" header, or its words, small. */
+  function drawRoute(answer: RouteAnswer | undefined, wireTotals: { pieces: number; characters: number; estimatedTokens: number } | null): void {
+    const pieces = answer && !isError(answer) ? answer.pieces : [];
+    const reports = routeReports(pieces);
+    const lines = wireTotals ? routeTotals(reports, wireTotals) : null;
+    setText(routeTotal, lines?.route ?? "");
+    routeTotal.hidden = !lines;
+    setText(allTotal, lines?.all ?? "");
+    allTotal.hidden = !lines;
+    setText(routeNote, answer && isError(answer) ? `What the sign-in route adds is not known: ${answer.error}` : "");
+    routeNote.hidden = !(answer && isError(answer));
+    const signature = JSON.stringify(pieces);
+    if (signature === routeSignature) return;
+    routeSignature = signature;
+    route.replaceChildren(...pieces.map((piece, n) => {
+      const element = pieceElement(`Added by the sign-in route · ${piece.source.label}`, reports[n]!, piece.text);
+      element.classList.add("cx-route-piece");
+      element.dataset.route = "true";
+      return element;
+    }));
+    route.hidden = pieces.length === 0;
+  }
 
   const drawn = new Map<string, { element: HTMLElement; signature: string }>();
   let order: string[] = [];
@@ -61,7 +92,9 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
   function update(): void {
     if (element.hidden) return;
     const assembly = ctx.data().assemblies.get(agentId);
+    const answer = ctx.data().routes.get(agentId);
     if (!assembly || isError(assembly)) {
+      drawRoute(answer, null);
       setText(totals, "");
       message.textContent = assembly ? `Its context could not be assembled: ${assembly.error}` : "";
       message.className = "cx-gets-message cx-gets-error";
@@ -75,6 +108,7 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
     const t = report.totals;
     setText(totals, `${count(t.wires, "wire")} · ${count(t.pieces, "piece")} · ${sizeText(t.characters, t.estimatedTokens)}`);
     totals.title = report.tokenEstimate;
+    keep(() => drawRoute(answer, t));
 
     problems.replaceChildren(...report.problems.map((problem) => {
       const position = report.wires.find((wire) => wire.wireId === problem.wireId)?.position;

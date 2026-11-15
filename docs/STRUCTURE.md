@@ -49,6 +49,9 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 - `providers/claude/claude.ts`: `createClaudeProvider({ signIn, fetch?, baseUrl?, modelListFile? })` with a sign-in piece from
   `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
   or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
+  When its token has under 2 min left it runs `claude -p . --model sonnet` once (spawned, shared by all waiting calls) with
+  HOME = the login file's grandparent (`claudeHomeFor`: the path must end in `.claude/.credentials.json`, else an error says so)
+  and TERM=dumb, so Claude Code refreshes that very file; the sign-in never writes the file itself.
 - `providers/gemini/gemini.ts`: `createGeminiProvider({ signIn })` with a route from `signin-official/official.ts` (`createOfficialSignIn({ dataFolder })`, key in `<data>/secrets/gemini-api-key.json` or `GEMINI_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ dataFolder })`, login via `login.ts` `startLogin`); `translate.ts` and `stream.ts` are shared by both routes, `route.ts` is what a route provides.
 
 ### What every provider shares (job types-gaps)
@@ -176,7 +179,9 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   storage for a new window). Every view gives main `{ environmentId, kind, setEnvironment, confirmLeave, hasUnsaved,
   flush?, dispose }`. Switching asks the view first (`confirmLeave`, unsaved text is never dropped silently).
 - `ui/lib/`: `api.ts` (`api(method, address, body)`, throws `ApiError` with the server's own words), `dom.ts`
-  (`el`, `svg`, `setText`, `setClass`: no HTML strings), `box-menu.ts` (the design rules' box menu; no side lists yet),
+  (`el`, `svg`, `setText`, `setClass`: no HTML strings), `box-menu.ts` (the design rules' box menu; no side lists yet; `code: true` shows a hint
+  as written, in mono), `provider-lists.ts` (GET /providers and each provider's models as last read, shared by all views,
+  failures kept with the server's words and status; read again after providers.changed, settings.changed, reconnection),
   `markdown.ts` (the Markdown agents write → elements, never HTML strings; parsing tested in node).
 - `ui/context-view/` (classes `cx-`): `view.ts` holds the view of one environment: reads everything in one go
   (`data.ts`: modules, wires, layout, file lists, each agent's assembly), newest reading wins, every live event
@@ -184,16 +189,22 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   changes; a dragged box keeps its place until its stored place comes back; `dispose()` stops all drawing.
   `module-box.ts` (frame, drag by the head, rename, menu, delete with one confirmation), `context-body.ts` (files,
   add, the whole-module port, file rows to drag), `file-editor.ts` (editor, Ctrl+S, unsaved guard, the selected-lines
-  handle), `agent-body.ts` (provider, model, effort only), `what-it-gets.ts` (the full assembled context, reorder by
+  handle), `agent-body.ts` (provider, model, effort only, as menus from `agent-menus.ts`; a pick is saved at once and shown while
+  saving; the rules in `agent-choices.ts`, tested in node: an off provider stays offered and links to the providers'
+  set-up, a model or effort the lists do not offer stays the agent's value and is said, never changed on its own),
+  `what-it-gets.ts` (the full assembled context; first what the sign-in route puts before the pieces, read per Claude agent
+  in `data.ts` from GET /providers/claude/route-pieces, with its own totals line; its error small; reorder by
   dragging a group), `wires.ts` + `wire-report.ts` (lines, labels that never cover each other), `wire-text.ts` (one
   wire's exact text, remove), `wire-drag.ts` (drawing a new wire), `adder.ts` (the +), `pieces.ts` (a piece under its
   thin source header), `logic.ts` (the plain rules, tested in node: label words, sizes, selection to lines, order).
-  `mountContextView(main, environment, { focusModule })` points a module out once drawn (the Chat view's agent link).
+  `mountContextView(main, environment, { focusModule, openProviders })` points a module out once drawn (the Chat view's agent link);
+  `openProviders` opens the providers' set-up (the agent's "Set up providers" link).
 - `ui/testing/`: node scripts that drive a headless Chromium (not page code; `ui.test.ts` skips them).
   `browser.ts`: `launchBrowser({ folder })` → `newPage(url)` with real pointer and key events, `waitFor`, `rect`,
   `drag`, `shot`, and the page's console errors (`takeProblems`). Each action brings its page to the front first:
   headless Chromium otherwise stops drawing frames now and then (rAF stops, screenshots hang).
-  `walk-context-view.ts` walks the whole first page on a test instance (temp data under `~/.cache`, free port):
+  `walk-context-view.ts` walks the whole first page on a `test-instance.ts` instance (temp data under `~/.cache`, free port,
+  `--no-resume --fake-provider`; the route pieces through a stand-in for that one answer inside the page):
   `node ui/testing/walk-context-view.ts [--keep]` (about a minute; not part of `./check`).
   `walk-chat-view.ts` (+ `walk-provider-setup.ts`) walks the Chat view and the provider set-up the same way, on a
   `test-instance.ts` instance (`--no-resume --fake-provider`, clean environment, home folder inside the temp folder):
@@ -212,7 +223,7 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   (U9–U12: twin-measured growth, own undo, draft to the app after 300 ms and to local storage at once, Enter / Shift+Enter
   / Ctrl+J, `/stop`, pictures by paste, drop or button as base64 with `[image #N]` tags), `what-was-sent.ts` (a call's
   `routePieces` first, labelled as added by the sign-in (none in older call files), then its pieces under the "What it gets" piece look, tools,
-  messages sent, usage), `agent-line.ts` (agent, provider, model, effort, provider readiness; link to the Context logic view).
+  messages sent, usage), `agent-line.ts` (agent, provider, model, effort named by the provider lists' labels, provider readiness; link to the Context logic view).
 - The page counts a session as working from the moment a send leaves until its answer comes back (the app may say
   "idle" for a moment first); that state never shows "Idle" in between.
 - `ui/provider-setup/` (classes `ps-`): `panel.ts`, the stand-in place opened by the bar line's "Providers" button,

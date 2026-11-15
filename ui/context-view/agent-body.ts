@@ -1,7 +1,9 @@
 /// <reference lib="dom" />
 // The inside of an agent module: provider, model and effort, and nothing else (by design it has no
-// prompt field: every word an agent gets comes from a module wired into it). Below them, the size
-// of what it gets and the button that opens the complete assembled context in place.
+// prompt field: every word an agent gets comes from a module wired into it). The three are menus
+// (agent-menus.ts); a pick is saved at once and shown while it is saved. Below them, the size of what
+// it gets (with what the sign-in route adds, on its own line) and the button that opens the complete
+// assembled context in place.
 import { el, setClass, setText } from "../lib/dom.ts";
 import { api, messageOf } from "../lib/api.ts";
 import type { AgentSettings } from "../../core/storage/types.ts";
@@ -11,51 +13,40 @@ import { isError } from "./data.ts";
 import type { BoxBody } from "./module-box.ts";
 import { count } from "./logic.ts";
 import { createWhatItGets } from "./what-it-gets.ts";
-
-const FIELDS: { key: keyof AgentSettings; label: string; hint: string }[] = [
-  { key: "provider", label: "Provider", hint: "claude or gemini" },
-  { key: "model", label: "Model", hint: "the model's id" },
-  { key: "effort", label: "Effort", hint: "e.g. low, medium, high" },
-];
+import { createAgentMenus } from "./agent-menus.ts";
 
 export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showError(message: string): void }): BoxBody {
+  /** The stored values, and the ones being saved (shown meanwhile). */
   let settings: AgentSettings = { provider: "", model: "", effort: "" };
-  const inputs = new Map<keyof AgentSettings, HTMLInputElement>();
+  let pending: AgentSettings | null = null;
   const fieldError = el("div", { class: "cx-field-error", role: "alert", hidden: true });
-  const fields = el("div", { class: "cx-fields" });
-  for (const field of FIELDS) {
-    const input = el("input", { class: "cx-field-input", type: "text", placeholder: field.hint, spellcheck: "false", "data-field": field.key, maxlength: 200 });
-    inputs.set(field.key, input);
-    fields.append(el("label", { class: "cx-field" }, el("span", { class: "lbl" }, field.label), input));
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); input.blur(); }
-      if (event.key === "Escape") { event.preventDefault(); input.value = settings[field.key]; input.blur(); }
-    });
-    input.addEventListener("change", () => { void saveSettings(); });
-  }
+  const menus = createAgentMenus({
+    pick: (key, value) => save({ ...(pending ?? settings), [key]: value }),
+    openProviders: () => ctx.openProviders(),
+    changed: () => ctx.boxesMoved(),
+  });
+  const fields = menus.element;
 
-  let saving = false;
-  async function saveSettings(): Promise<void> {
-    if (saving) return;
-    const next: AgentSettings = {
-      provider: inputs.get("provider")!.value.trim(), model: inputs.get("model")!.value.trim(), effort: inputs.get("effort")!.value.trim(),
-    };
-    if (next.provider === settings.provider && next.model === settings.model && next.effort === settings.effort) return;
-    saving = true;
-    try {
-      await api("PUT", `/modules/${moduleId}/settings`, { settings: next });
-      if (ctx.disposed()) return;
-      settings = next;
-      fieldError.hidden = true;
-      ctx.reload();
-    } catch (error) {
-      if (ctx.disposed()) return;
-      fieldError.textContent = messageOf(error);
-      fieldError.hidden = false;
+  // Picks are saved one after the other, each with everything picked so far.
+  let saving: Promise<void> = Promise.resolve();
+  function save(next: AgentSettings): void {
+    pending = next;
+    menus.show(next);
+    saving = saving.then(async () => {
+      try {
+        await api("PUT", `/modules/${moduleId}/settings`, { settings: next });
+        if (ctx.disposed()) return;
+        settings = next;
+        fieldError.hidden = true;
+      } catch (error) {
+        if (ctx.disposed()) return;
+        fieldError.textContent = `Not saved: ${messageOf(error)}`;
+        fieldError.hidden = false;
+      }
+      if (pending === next) { pending = null; menus.show(settings); }
       ctx.boxesMoved();
-    } finally {
-      saving = false;
-    }
+      ctx.reload();
+    });
   }
 
   const gets = createWhatItGets(ctx, moduleId);
@@ -63,7 +54,8 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
   const totals = el("span", { class: "cx-gets-total" });
   const tokens = el("span", { class: "cx-gets-total" });
   const problems = el("span", { class: "cx-gets-problems" });
-  const getsLine = el("div", { class: "cx-gets-line" }, toggle, el("span", { class: "cx-gets-facts" }, totals, tokens, problems));
+  const route = el("span", { class: "cx-gets-total", "data-test": "agent-route-total" });
+  const getsLine = el("div", { class: "cx-gets-line" }, toggle, el("span", { class: "cx-gets-facts" }, totals, tokens, route, problems));
   const inArea = el("div", { class: "cx-in-area" }, fields, fieldError, getsLine);
   const element = el("div", { class: "cx-body" }, inArea, gets.element);
   let open = false;
@@ -83,10 +75,11 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
     headButtons: [],
     update(module: ViewModule) {
       if (module.settings && "provider" in module.settings) settings = module.settings as AgentSettings;
-      for (const [key, input] of inputs) {
-        // Never overwrite a field the user is typing in.
-        if (document.activeElement !== input && input.value !== settings[key]) input.value = settings[key];
-      }
+      // A pick being saved stays shown until its answer is back.
+      if (!pending) menus.show(settings);
+      const answer = ctx.data().routes.get(moduleId);
+      const added = answer && !isError(answer) ? answer.pieces.length : 0;
+      setText(route, added === 0 ? "" : `+ ${count(added, "piece")} from the sign-in route`);
       const assembly = ctx.data().assemblies.get(moduleId);
       if (!assembly || isError(assembly)) {
         setText(totals, assembly ? "Its context could not be assembled" : "");
@@ -103,7 +96,7 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
     },
     unsaved: () => [],
     confirmLeave: async () => true,
-    dispose: () => gets.dispose(),
+    dispose: () => { gets.dispose(); menus.dispose(); },
     inArea: () => inArea,
   };
 }

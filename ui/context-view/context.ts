@@ -26,6 +26,8 @@ export type ViewContext = {
   startWire(event: PointerEvent, source: WireSource): void;
   /** Opens, in place, the exact text a wire delivers. */
   openWireText(wireId: string): void;
+  /** Opens the place where providers are set up (the bar line's Providers). */
+  openProviders(): void;
   labelOf(moduleId: string): string;
   fileCountOf(moduleId: string): number | null;
 };

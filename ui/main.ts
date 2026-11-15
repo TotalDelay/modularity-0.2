@@ -132,7 +132,7 @@ function mountView(environment: Environment): EnvView {
   }
   const focusModule = focusNext;
   focusNext = null;
-  return { kind: "context", ...mountContextView(main, environment, focusModule ? { focusModule } : {}) };
+  return { kind: "context", ...mountContextView(main, environment, { ...(focusModule ? { focusModule } : {}), openProviders: () => providers.open() }) };
 }
 
 function closeView(): void {
