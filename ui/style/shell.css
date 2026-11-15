@@ -1,0 +1,43 @@
+/* The frame every view sits in: bar lines at the top, the main area below, the live sign. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--bg-dark); color: var(--fg); font-family: var(--sans); font-size: var(--text); line-height: var(--line-height);
+  font-feature-settings: "tnum", "cv11", "ss03"; -webkit-font-smoothing: antialiased; overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+input, textarea, select { font: inherit; color: inherit; }
+::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--bright); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--muted); }
+::-webkit-scrollbar-track { background: transparent; }
+.mono { font-family: var(--mono); font-feature-settings: "tnum", "zero"; }
+.lbl { font-size: var(--text-label); font-weight: 500; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg-dark); }
+@keyframes pulse { 50% { opacity: .35; } }
+
+/* ---------- frame ---------- */
+#app { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100vh; }
+
+/* The bar lines: as many as the user adds (none yet). Each line has a left, centre and right zone. */
+.bars { display: flex; flex-direction: column; min-width: 0; }
+.bar-line { display: grid; grid-template-columns: 1fr auto 1fr; height: var(--bar-line-height); flex: none;
+  border-bottom: 1px solid var(--muted); background: color-mix(in srgb, var(--bg-darker) 85%, transparent); }
+.bar-line > .zone { display: flex; align-items: stretch; min-width: 0; }
+.bar-line > .zone.centre { justify-content: center; }
+.bar-line > .zone.right { justify-content: flex-end; }
+
+/* The main area: where a view is drawn. Empty shows the grid. */
+.main { min-height: 0; min-width: 0; overflow: auto; position: relative;
+  background-image: linear-gradient(var(--line-soft) 1px, transparent 1px), linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: var(--grid-size) var(--grid-size); background-position: -1px -1px; }
+
+/* ---------- live sign: is the page connected to the app? ---------- */
+.live-sign { position: fixed; right: var(--space-4); bottom: var(--space-3); z-index: 50; display: flex; align-items: center; gap: var(--space-2);
+  height: 24px; padding: 0 var(--space-2); background: var(--bg-darker); border: 1px solid var(--muted);
+  font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg-dark); user-select: none; }
+.live-sign .sq { display: inline-block; width: 8px; height: 8px; flex: none; }
+.live-sign.connecting .sq { border: 1px solid var(--fg-dark); animation: pulse 1.6s ease-in-out infinite; }
+.live-sign.live .sq { background: var(--fg-light); }
+.live-sign.live { color: var(--fg-light); }
+.live-sign.lost { color: var(--red); border-color: color-mix(in srgb, var(--red) 60%, transparent); }
+.live-sign.lost .sq { background: var(--red); animation: pulse 1.6s ease-in-out infinite; }

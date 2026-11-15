@@ -84,3 +84,53 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
   (1-based, both ends included); `position` is its place (0 = first) among the wires into the same target in
   that environment (`wire-order.ts`). Wires name modules by id only; for now both ends must be in the
   environment the wire is drawn in (one check in `addWire`, the file format does not need it).
+
+## Server, page shell and os doors (job server-shell)
+
+**Starting and stopping.** `./start [--data <folder>] [--port <n>] [--open]` in the repo root
+(defaults: port 4300, data folder `../data` beside the repo; `--port 0` picks a free port). It listens on
+127.0.0.1 only and answers only requests whose Host is `127.0.0.1:<port>` or `localhost:<port>`.
+SIGTERM, SIGINT or SIGHUP stop it cleanly: live streams end, connections close, the running record goes.
+- `server/main.ts`: reads the arguments, calls `startApp`, prints `… is running at <url>`, handles the signals.
+- `server/instance.ts`: one app per data folder. `<data>/running.json` (`format: 1`) holds the pid and
+  `processIdentity(pid)` (os door: boot id + start time). A start refuses only when that pid still has
+  that identity; a record of a gone process or a reused number (after a reboot) is replaced.
+- `server/app.ts`: `startApp({ dataDir, port })` → `{ url, port, dataDir, router, publish, stop() }`.
+  Order per request: Host check → `GET /events` → router → files from `ui/` → 404 JSON.
+- `server/about.ts`: app name and version. `server/routes/health.ts`: `GET /health` → `{ app, version, dataFolder }`.
+
+**Routes.** `server/router.ts`: `router.add(method, "/things/:id", handler)`; the handler gets
+`{ params, query, body, request, response }` and returns any JSON value (200; `undefined` → `{ ok: true }`),
+`withStatus(201, value)`, or `RESPONDED` after writing the answer itself. Throw `new HttpError(404, "plain
+message")` for a known failure; any other throw is a 500. Every error goes back as `{ error: "<message>" }`
+and is logged. Bodies must be JSON (`content-type: application/json`), at most 10 MB. A path with a route
+but another method gets 405. Put a group of routes in `server/routes/<name>.ts` as
+`register<Name>Routes(router, deps)` and call it in `startApp`.
+
+**Live events.** `server/events.ts`; the app's one instance is `app.publish({ type: "thing.changed", ... })`
+(any JSON fields beside `type`; `at`, the time in ms, is added when missing). Pages read `GET /events`
+(server-sent events; `?type=a,b` and `?session=<id>` filter); a `{"type":"ping"}` goes out every 20 s. Events while no page listens are not kept. In the page:
+`ui/live.ts` → `onLiveEvent(fn)`, `onLiveState(fn)` ("connecting" | "live" | "lost"); it reopens a dropped
+stream by itself and then tells listeners `{ type: "reconnected" }`: reload what you show.
+
+**Page code convention (every ui job follows it).** Page code is TypeScript in `ui/*.ts`; the server
+sends it as JavaScript with Node's own type stripping (`stripTypeScriptTypes` from `node:module`, strip
+mode, so lines and columns stay the same), kept in memory per file until the file changes; the browser
+asks again each load (`no-cache` + ETag). No build step, nothing installed.
+- First line of every ui `.ts` file: `/// <reference lib="dom" />` (so `deno check` knows the page's types).
+- Imports are relative with the `.ts` ending, types with `import type`; only erasable syntax (same rules as
+  the rest of the repo). Timers: type them `ReturnType<typeof setInterval>` (node types are visible too).
+- Files are served from `ui/` at `/` (so `ui/main.ts` is `/main.ts`); names starting with "." are never served.
+- `ui/ui.test.ts` checks that every ui file strips and its imports exist; `server/static.ts` exports `stripTypes`.
+- `ui/index.html` loads `style/theme.css` (shared style variables: colours, type, spacing, from the old
+  app; views use the variables, never their own numbers), `style/shell.css` (frame), then `main.ts`.
+- The frame (`ui/main.ts`): `header.bars` (bar lines: `.bar-line` with `.zone.left|centre|right`; none yet)
+  above `main.main` (where a view is drawn; empty shows the grid). `ui/connection-sign.ts` is the small
+  Live / Not connected sign in the bottom-right corner.
+
+**os doors.** `os/<thing>.ts` picks the system's version in `os/<system>/<thing>.ts`; same exported
+functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open with the desktop's
+settings rebuilt by `os/linux/desktop-env.ts`, for anything opened on the screen) and
+`processIdentity(pid)` (`os/process.ts`, Linux: /proc). Tests of a door use a stand-in command first in PATH.
+
+**Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)` and `waitUntil`.
