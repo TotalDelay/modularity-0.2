@@ -46,6 +46,9 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 - `providers/fake/fake.ts`: `createFakeProvider({ answers })` for tests. Each `send()` plays the next
   scripted answer (events plus `{ type: "wait", ms }` pauses) and records a copy of the request in
   `fake.requests`, so tests can check the exact pieces and their order.
+- `providers/claude/claude.ts`: `createClaudeProvider({ signIn, fetch?, baseUrl? })` with a sign-in piece from
+  `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
+  or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
 
 ### Adding a provider
 
