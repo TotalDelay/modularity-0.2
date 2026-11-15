@@ -91,7 +91,8 @@ try {
     sessionId = sessions[0]!.id;
     await a.waitFor("document.querySelector('[data-test=agent-facts]')?.textContent !== ''", "the agent line");
     assert.equal(await text(a, "[data-test=agent-name]"), "Writer");
-    assert.equal(await text(a, "[data-test=agent-facts]"), "fake · fake-model · effort low");
+    // Names as the provider lists give them (the ids show only until the lists are read, or where a list has no label).
+    await a.waitFor("document.querySelector('[data-test=agent-facts]')?.textContent === 'Fake (test only) · Fake model · effort low'", "the provider's and model's labels");
     assert.equal(await a.eval("document.activeElement?.dataset.test"), "composer");
   });
 
