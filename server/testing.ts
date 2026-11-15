@@ -3,18 +3,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startApp } from "./app.ts";
-import type { App } from "./app.ts";
+import type { App, AppOptions } from "./app.ts";
+
+// The network of real providers in tests: every request fails at once, so no test can reach a real service.
+export const noNetwork: typeof fetch = (input) =>
+  Promise.reject(new Error(`tests do not reach the network (asked for ${String(input instanceof Request ? input.url : input)})`));
 
 // Starts an app on a fresh temp data folder and port 0; stops it and removes the folder after the test.
-// `prepare` may put files into the data folder before the app opens it.
+// `prepare` may put files into the data folder before the app opens it; other startApp options pass through.
 export async function startTestApp(
   t: { after(fn: () => unknown): void },
-  options: { prepare?: (dataDir: string) => void; log?: (line: string) => void } = {},
+  options: { prepare?: (dataDir: string) => void; log?: (line: string) => void } & Partial<Omit<AppOptions, "dataDir" | "port" | "log">> = {},
 ): Promise<App> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "app-test-"));
   try {
-    options.prepare?.(dataDir);
-    const app = await startApp({ dataDir, port: 0, log: options.log ?? (() => {}) });
+    const { prepare, log, ...more } = options;
+    prepare?.(dataDir);
+    // Never resumes, never reads this machine's environment (keys, secrets), never reaches the network.
+    const app = await startApp({
+      resume: false, env: {}, providerFetch: noNetwork, geminiLoginPort: 0, ...more, dataDir, port: 0, log: log ?? (() => {}),
+    });
     t.after(async () => {
       await app.stop();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -111,4 +119,28 @@ export async function call(
   });
   const text = await response.text();
   return { status: response.status, body: text === "" ? undefined : JSON.parse(text) };
+}
+
+// An environment with an agent (provider "fake") and a context module wired whole into it, made through the routes.
+export async function makeChatSetup(url: string, contextText = "Be brief.\n"): Promise<{
+  environment: string; agent: string; context: string;
+}> {
+  const fail = (what: string, answer: { status: number; body: any }) => {
+    throw new Error(`${what} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
+  };
+  const made = await call(url, "POST", "/environments", { name: `Chat ${Math.random().toString(36).slice(2, 8)}` });
+  if (made.status !== 201) fail("creating the environment", made);
+  const environment = made.body.environment.id as string;
+  const modules = `/environments/${environment}/modules`;
+  const agent = await call(url, "POST", modules, { kind: "agent", label: "Helper", settings: { provider: "fake", model: "fake-model", effort: "low" } });
+  if (agent.status !== 201) fail("creating the agent", agent);
+  const context = await call(url, "POST", modules, { kind: "context", label: "Rules" });
+  if (context.status !== 201) fail("creating the context", context);
+  const file = await call(url, "PUT", `/modules/${context.body.module.id}/file?path=${encodeURIComponent("rules.md")}`, { text: contextText });
+  if (file.status !== 200) fail("writing the context file", file);
+  const wire = await call(url, "POST", `/environments/${environment}/wires`, {
+    from: context.body.module.id, to: agent.body.module.id, delivers: { kind: "whole" },
+  });
+  if (wire.status !== 201) fail("drawing the wire", wire);
+  return { environment, agent: agent.body.module.id, context: context.body.module.id };
 }

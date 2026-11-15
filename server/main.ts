@@ -1,4 +1,4 @@
-// Starts the app: ./start [--data <folder>] [--port <n>] [--open]
+// Starts the app: ./start [--data <folder>] [--port <n>] [--open] [--resume | --no-resume] [--fake-provider]
 // Stops cleanly on SIGTERM, SIGINT (Ctrl+C) and SIGHUP (its terminal closed).
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -9,10 +9,13 @@ import { APP_NAME, APP_VERSION } from "./about.ts";
 import { openPage } from "../os/open-page.ts";
 
 const DEFAULT_PORT = 4300;
-const USAGE = `Usage: ./start [--data <folder>] [--port <n>] [--open]
-  --data   the data folder (default: ../data beside the app's folder)
-  --port   the port on this computer (default ${DEFAULT_PORT}; 0 picks a free one)
-  --open   open the page in the browser once running`;
+const USAGE = `Usage: ./start [--data <folder>] [--port <n>] [--open] [--resume | --no-resume] [--fake-provider]
+  --data           the data folder (default: ../data beside the app's folder)
+  --port           the port on this computer (default ${DEFAULT_PORT}; 0 picks a free one)
+  --open           open the page in the browser once running
+  --resume         carry on with sessions left running (default: as the settings say; a fresh data folder says yes)
+  --no-resume      leave them (use this for test instances: carrying on spends tokens)
+  --fake-provider  register the test-only fake provider "fake" (scripted answers, no tokens)`;
 
 function fail(message: string): never {
   console.error(message);
@@ -26,8 +29,11 @@ try {
       data: { type: "string" },
       port: { type: "string" },
       open: { type: "boolean", default: false },
+      resume: { type: "boolean" },
+      "fake-provider": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
+    allowNegative: true,
   }).values;
 } catch (error) {
   fail(`${(error as Error).message}\n${USAGE}`);
@@ -43,7 +49,7 @@ const dataDir = path.resolve(args.data ?? path.join(REPO_ROOT, "..", "data"));
 
 let app: App;
 try {
-  app = await startApp({ dataDir, port });
+  app = await startApp({ dataDir, port, resume: args.resume, fakeProvider: args["fake-provider"] });
 } catch (error) {
   if (error instanceof AlreadyRunningError) fail(`Not starting: ${error.message}`);
   fail(`Could not start: ${error instanceof Error ? error.message : String(error)}`);
