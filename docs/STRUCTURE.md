@@ -189,3 +189,18 @@ Live events, one after each successful change (all carry `at`; then reload what 
 
 **Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)`, `waitUntil`,
 `startTestApp(t)` (temp data folder, port 0, cleaned up), `call(url, method, address, body?)` and `withoutTime(event)`.
+
+## Context assembly (`core/assembly/`)
+
+- `assembleContext(store, environmentId, agentModuleId)` in `assemble.ts` gives `{ pieces, report }`
+  (`types.ts`): `pieces` is exactly what the model is sent, `report` is the same pieces for the screen, grouped
+  by wire (wire id, position, source module id/label/kind, what it delivers; per piece its index in `pieces`,
+  path, line range, characters, estimated tokens = characters / 4 rounded up, cache pin), with totals.
+- Order: wires by position; whole module = its files sorted by path; named files = in the order named;
+  lines = that range of the one file. A piece's text is the file's text exactly (or those lines, each with its
+  own ending; `lines.ts` cuts them, "\n" ends a line, "\r\n" stays whole). The assembly adds no words.
+- Problems (`report.problems`, also per wire) are plain sentences with a code: missing-module,
+  unreadable-module, agent-source, missing-file, unreadable-file, lines-beyond-end (the existing lines are
+  sent), empty-file (no piece: there is no text), no-files. Everything else is still assembled.
+- Pure reading, files read fresh on every call. Throws only when the agent itself is missing or is not an agent.
+- `pinFor()` in `assemble.ts` is the one place where cache pins will be set; for now no piece carries one.
