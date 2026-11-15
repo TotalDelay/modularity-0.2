@@ -7,6 +7,10 @@
 //   text is left out (Claude refuses it), an assistant message is ordered thinking, text, tool calls,
 //   tool results go first in a user message (Claude requires both), and a message left with nothing
 //   is left out (rather than sending a placeholder text of our own).
+// - Parts another provider made (a session whose agent changed provider, see `provider` on the parts):
+//   their thinking is left out (Claude takes back only thinking it signed itself), and their tool calls
+//   and results become plain text, "[Called tool X with {...}]" and "[Tool X result]: ...", because Claude
+//   refuses a tool call in a conversation with thinking unless it comes with Claude's own thinking.
 
 import fs from "node:fs/promises";
 import type { CachePin, ImagePart, Message, MessagePart, Piece, ProviderRequest, TextPart } from "../types.ts";
@@ -47,6 +51,14 @@ export type ClaudeBody = {
   context_management?: { edits: { type: string; keep: string }[] };
 };
 
+/** The provider id this file belongs to; parts with another provider on them were made elsewhere. */
+export const claudeId = "claude";
+
+/** Whether Claude made this part. Parts without a provider are taken as Claude's own (core always sets it). */
+function madeHere(part: { provider?: string }): boolean {
+  return part.provider === undefined || part.provider === claudeId;
+}
+
 /** Reads a picture file as base64; replaceable for tests. */
 export type ReadImage = (path: string) => Promise<string>;
 
@@ -85,24 +97,42 @@ async function mediaBlock(part: TextPart | ImagePart, readImage: ReadImage): Pro
   return { type: "image", source: { type: "base64", media_type: part.mediaType, data: await readImage(part.path) } };
 }
 
-async function partBlock(part: MessagePart, readImage: ReadImage): Promise<ContentBlock | undefined> {
+/** The tool calls in the messages that another provider made, by id, with their names. */
+function foreignCalls(messages: Message[]): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const message of messages) {
+    for (const part of message.content) if (part.type === "toolCall" && !madeHere(part)) found.set(part.id, part.name);
+  }
+  return found;
+}
+
+async function partBlocks(part: MessagePart, foreign: Map<string, string>, readImage: ReadImage): Promise<ContentBlock[]> {
   switch (part.type) {
     case "text":
-    case "image":
-      return mediaBlock(part, readImage);
+    case "image": {
+      const block = await mediaBlock(part, readImage);
+      return block ? [block] : [];
+    }
     case "thinking":
-      if (!part.signature) return undefined;
-      if (part.signature.startsWith(redactedPrefix)) return { type: "redacted_thinking", data: part.signature.slice(redactedPrefix.length) };
-      return { type: "thinking", thinking: part.text, signature: part.signature };
+      if (!part.signature || !madeHere(part)) return [];
+      if (part.signature.startsWith(redactedPrefix)) return [{ type: "redacted_thinking", data: part.signature.slice(redactedPrefix.length) }];
+      return [{ type: "thinking", thinking: part.text, signature: part.signature }];
     case "toolCall":
-      return { type: "tool_use", id: part.id, name: part.name, input: part.input };
+      if (!madeHere(part)) return [{ type: "text", text: `[Called tool ${part.name} with ${JSON.stringify(part.input)}]` }];
+      return [{ type: "tool_use", id: part.id, name: part.name, input: part.input }];
     case "toolResult": {
       const content: (TextBlock | ImageBlock)[] = [];
       for (const item of part.content) {
         const block = await mediaBlock(item, readImage);
         if (block) content.push(block);
       }
-      return { type: "tool_result", tool_use_id: part.callId, content, ...(part.isError ? { is_error: true } : {}) };
+      const name = foreign.get(part.callId);
+      if (name === undefined) {
+        return [{ type: "tool_result", tool_use_id: part.callId, content, ...(part.isError ? { is_error: true } : {}) }];
+      }
+      const words = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+      const pictures = content.filter((block) => block.type === "image");
+      return [{ type: "text", text: `[Tool ${name} ${part.isError ? "error" : "result"}]: ${words}` }, ...pictures];
     }
   }
 }
@@ -116,13 +146,11 @@ const isThinking = (b: ContentBlock) => b.type === "thinking" || b.type === "red
  */
 async function messageBlocks(messages: Message[], lastPiece: SystemBlock | undefined, readImage: ReadImage): Promise<ClaudeBody["messages"]> {
   const out: ClaudeBody["messages"] = [];
+  const foreign = foreignCalls(messages);
   let lastMarkable: Markable | undefined = lastPiece;
   for (const message of messages) {
     let content: ContentBlock[] = [];
-    for (const part of message.content) {
-      const block = await partBlock(part, readImage);
-      if (block) content.push(block);
-    }
+    for (const part of message.content) content.push(...await partBlocks(part, foreign, readImage));
     if (message.role === "user") {
       content = [...content.filter((b) => b.type === "tool_result"), ...content.filter((b) => b.type !== "tool_result")];
     } else {

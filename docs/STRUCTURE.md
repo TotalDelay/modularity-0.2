@@ -11,7 +11,7 @@ Kept true by every job: when you add something, add or fix its lines here.
 | `os/`        | One door per operating-system thing (window, command, notify, clipboard). Linux first, Windows next. |
 | `server/`    | HTTP and live events; thin, calls `core/`. |
 | `ui/`        | The page; one small file per view or piece, none over ~400 lines. |
-| `docs/`      | This file; `CARRY-OVER.md` (old fixes not to lose) comes with a later job. |
+| `docs/`      | This file; `CARRY-OVER.md` (old fixes from the old app not to lose, one entry each, read before touching an area). |
 
 Tests sit beside the code they test: `x.ts` and `x.test.ts`.
 Run-time data lives outside the repo (`--data <folder> --port <n>`); tests use temp folders.
@@ -50,6 +50,35 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
   `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
   or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
 - `providers/gemini/gemini.ts`: `createGeminiProvider({ signIn })` with a route from `signin-official/official.ts` (`createOfficialSignIn({ dataFolder })`, key in `<data>/secrets/gemini-api-key.json` or `GEMINI_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ dataFolder })`, login via `login.ts` `startLogin`); `translate.ts` and `stream.ts` are shared by both routes, `route.ts` is what a route provides.
+
+### What every provider shares (job types-gaps)
+
+- **Usage** (`UsageEvent`), one meaning for all, so counts add up across providers: `input` = input tokens neither read
+  from the cache nor written to it; `cacheRead` = read from the cache; `cacheWrite` = written to it (0 where the provider
+  reports none); `input + cacheRead + cacheWrite` = the whole input; `output` = everything produced, thinking included.
+  Claude reports it so as it comes; Gemini's `promptTokenCount` (+ `toolUsePromptTokenCount`) includes cached tokens,
+  so `cachedContentTokenCount` is taken out of `input` and given as `cacheRead`; Google reports no writes (`cacheWrite` 0).
+- **Route pieces.** Text a sign-in route itself puts before the pieces (Claude personal: the billing line) is reported
+  by the provider as `{ type: "routePieces", pieces: [Piece] }` before the request goes out (source `signin-<route id>`,
+  label "<route label> (required by this sign-in route)"); none for routes that add nothing. A second attempt reports again.
+- **Parts another provider made** (a session whose agent changed provider; `provider` on thinking and tool calls says
+  who made them, set by core). Thinking from another provider is **dropped** by both: Claude takes back only thinking
+  it signed, Google never takes thinking text back, and passing one model's notes to another as text would be words
+  nobody wrote into the conversation; the text stays in the session for the screen. Tool calls: **Gemini** keeps them
+  as `functionCall` / `functionResponse` with Google's stand-in signature (`skip_thought_signature_validator`) and never
+  the other signature (Google's own signatures carry the mark `google:`); **Claude** turns them and their results into
+  plain text, `[Called tool X with {json}]` and `[Tool X result]: …` (`error` for a failed one; pictures of the result
+  stay pictures), because Claude refuses a tool call in a thinking conversation unless its own signed thinking comes
+  with it. A part without `provider` counts as Claude's own on the Claude side.
+- **Usage-window limit** (T7): an error event with `usageLimit: { resetAt? }` (ms) and `retryable: false`. Claude: a 429
+  whose `anthropic-ratelimit-unified-status` is `rejected`, or a `retry-after` over 120 s (`claude/limits.ts`); reset from
+  `…-unified-reset`, else the rejected window's `…-5h-reset` / `…-7d-reset`, else `…-5h-reset`, else `retry-after`.
+  Gemini: a 429 asking to wait over 120 s (`retry-after`, `retryDelay`, or "reset after 2h30m5s") or naming a daily quota;
+  reset = now + that wait. Not used: the old app's "limit anywhere in the body", because Claude's short per-minute
+  replies say "rate limit" too and must be retried.
+- **Picture limits**: `imageLimits: { maxSide, maxBytes }` on the provider (file bytes). Claude 2000 px, 3.75 MB (5 MB
+  as base64; Claude scales below 2000 px itself, and 2000 is its limit with many pictures). Gemini 3072 px (Google scales
+  larger ones down itself), 3.75 MB a picture; Google's 20 MB per request is not checked. Without it core uses 2000 px, 3.75 MB.
 
 ### Adding a provider
 
@@ -305,7 +334,7 @@ and test instances always pass it). The log says `resume: N session(s) carry on 
 | GET    | `/providers/claude/route-pieces?model=<id>` | | `{ signIn, pieces: [Piece] }`: what the sign-in route itself puts before the pieces (PC13) |
 | POST   | `/providers/gemini/login` | | `{ url }`: open it in a browser; `provider.login` follows; 409 when the secret or the piece is missing |
 | DELETE | `/providers/gemini/login` | | `{ cancelled }` |
-| POST   | `/sessions` | `{ environmentId, agentModuleId, title? }` | 201 `{ session: SessionSummary }` |
+| POST   | `/sessions` | `{ environmentId, agentModuleId, title?, carryOnAtReset? }` | 201 `{ session: SessionSummary }` |
 | GET    | `/sessions?environment=<id>` | | `{ sessions, problems }` (newest change first; without `?environment` all) |
 | GET    | `/sessions/:id` | | `{ session, messages, meta, draft }` |
 | PUT    | `/sessions/:id/title` | `{ title }` | `{ session }` |
@@ -313,7 +342,9 @@ and test instances always pass it). The log says `resume: N session(s) carry on 
 | PUT    | `/sessions/:id/draft` | `{ text }` | `{ ok: true }` |
 | POST   | `/sessions/:id/messages` | `{ text?, images?: [{ data: "<base64, no data: prefix>", mediaType: "image/png" }], now? }` | `{ queued, session }` |
 | POST   | `/sessions/:id/send-now` | | `{ ok: true }` (cuts the answer or the wait; the queued words go in) |
-| POST   | `/sessions/:id/stop` | | `{ session }` (once idle) |
+| POST   | `/sessions/:id/stop` | | `{ session }` (once idle; also ends a usage-limit wait) |
+| POST   | `/sessions/:id/carry-on` | | `{ session }`: ends the usage-limit wait now (409 when not waiting) |
+| PUT    | `/sessions/:id/carry-on-at-reset` | `{ carryOnAtReset: true \| false }` | `{ session }`: the wish to carry on by itself after the reset |
 | POST   | `/sessions/:id/tool-calls/:callId/cancel` | | `{ cancelled }` |
 | GET    | `/sessions/:id/calls` | | `{ calls: [CallRecord] }` |
 | GET    | `/sessions/:id/calls/:number` | | `{ call: CallRecord & { pieceTexts } }`: "what was sent" |
@@ -326,8 +357,9 @@ their statuses (a missing session 404, a wrong input 400). Pictures in a message
 
 **The page must show the route pieces.** `GET /providers/claude/route-pieces?model=` gives the blocks Claude's sign-in
 route adds before the pieces (the personal route's billing block, labelled as required by that route; none for the
-official route). The page shows them as pieces in an agent's "What it gets" and in a call's "what was sent" (the call
-file holds only the module pieces), so nothing the model receives is hidden.
+official route), for an agent's "What it gets". For a call's "what was sent" the call record itself keeps them as
+`routePieces: [{ source, text, size }]` (size in characters; empty when the route adds nothing), next to the module
+pieces, so nothing the model received is hidden and the provider need not be asked again.
 
 Live events of this part (besides the session events below, which carry `session`, so `GET /events?session=<id>` follows one):
 
@@ -354,18 +386,19 @@ Live events of this part (besides the session events below, which carry `session
 
 ## Sessions and the turn (`core/session/`)
 
-- `openSessions({ store, providers, publish, tools?, retryDelay?, toolGraceMs? })` in `sessions.ts` gives
+- `openSessions({ store, providers, publish, tools?, retryDelay?, toolGraceMs?, resetMarginMs? })` in `sessions.ts` gives
   `createSession`, `listSessions(environmentId?)` (→ `{ sessions, problems }`), `loadSession` (→ `{ session, messages,
   meta, draft }`), `renameSession`, `getDraft`/`setDraft`, `send(id, text, images?, { now?, from? })`, `sendNow`, `stop`,
-  `cancelTool`, `listCalls`, `loadCall` (with the piece texts), `sessionFile`, `recover`, `whenIdle`, `close`.
+  `carryOn`, `setCarryOnAtReset`, `cancelTool`, `listCalls`, `loadCall` (with the piece texts), `sessionFile`, `recover`
+  (→ `{ resumed, settled, waiting, problems }`), `whenIdle`, `close`.
   One per instance; it keeps loaded sessions in memory (memory first, then the file writes in order, `live.ts`).
 - A session belongs to one agent module of one environment. On disk (`files.ts`; format 1 everywhere, ids `ses_…`):
   ```
-  <data>/sessions/<ses_id>/session.json    { format, id, environmentId, agentModuleId, title, titleFromUser, state, error, waiting, queue, createdAt, updatedAt, calls, images }
+  <data>/sessions/<ses_id>/session.json    { format, id, environmentId, agentModuleId, title, titleFromUser, state, error, waiting, limit, carryOnAtReset, queue, createdAt, updatedAt, calls, images }
                            messages.jsonl  one message per line, exactly as sent (picture paths relative to this folder)
                            meta.jsonl      screen-only facts by message index { format, index, at, from, call? } / { format, index, at, change }
                            draft.json      { format, text }
-                           calls/0001.json { format, number, provider, model, effort, pieces [{ sha256, source, cachePin? }], tools,
+                           calls/0001.json { format, number, provider, model, effort, pieces [{ sha256, source, cachePin? }], routePieces [{ source, text, size }], tools,
                                              messages { count, lastParts }, assembly (the full report), outcome, usage, estimatedOutput, … }
                            pieces/<sha256>.txt   every distinct piece text, stored once
                            images/0001.png       the session's pictures (sent and from tools); messages point to them
@@ -378,14 +411,28 @@ Live events of this part (besides the session events below, which carry `session
   (`tools.ts`) and sends their results back in one user message with any queued words. Temporary trouble (error event
   with `retryable`, or a thrown lost connection, `trouble.ts`) waits 2, 4, 8 … 30 s visibly and tries again; a refusal or
   another error ends in state `error` with the provider's words. Stop keeps what was streamed and answers running calls
-  "Stopped by the user."; send now drops the partial answer and calls again. States: idle, running, error.
-- Usage per call is what each provider reports, kept as is in the call file. The meaning of `input` differs by provider
-  (whether it includes cached tokens) until that is settled; do not add across providers yet.
+  "Stopped by the user."; send now drops the partial answer and calls again. States: idle, running, error, waiting_reset.
+  A send to an idle session publishes state running at once (no idle in between).
+- Usage per call is what the provider reports, kept as is in the call file; it has the one meaning of `UsageEvent`
+  (see Providers), so it adds up across providers.
+- The usage-window limit (T7, `usageLimit` on the error): not retried. The turn ends in state `waiting_reset` with
+  `limit: { reason, until, untilFrom: "provider" | "guess" (an hour when the provider named no time), carryOnAt }` and
+  publishes `turn.limit`. Default it waits for the user (`carryOnAt` null); a session created with `carryOnAtReset: true`
+  (or switched by `setCarryOnAtReset`) carries on by itself `resetMarginMs` (30 s) after the reset. While waiting, sent
+  words are queued; `carryOn`, send-now or a send with `now` carry on at once (`turn.carryOn` why "user"), stop ends the
+  wait (queued words go into the conversation, idle). After a restart, `recover()` leaves it waiting and arms the timer again.
+- Pictures (PA3, `pictures.ts`, `png.ts`, Node's zlib only): before each call every picture of the conversation and the
+  queue is checked against the provider's `imageLimits` (each file read once per set of limits). A PNG that is too big is
+  shrunk by averaging (every PNG kind is read; written as 8-bit RGB or RGBA, smaller again until under the bytes) and
+  saved beside the original as `images/0001-fit2000.png`; the message points to it from then on (rewritten, with the
+  change "picture fitted for <provider>: …" in its facts). JPEG, GIF and WebP cannot be shrunk without an outside program:
+  one that is too big is refused at send (400, the reason) and, when it came from a tool, ends the turn in error with the
+  reason before the call ("Nothing was sent."), instead of sending what the provider would refuse.
 - Events (`types.ts` `SessionEvent`; each has `session` and `at`): session.created, session.changed (summary: state, title,
   error, waiting, queued), session.draft, message.added / message.updated (index, message, meta), messages.truncated
   (length), text.chunk / thinking.chunk (index of the answer, call, text, estimatedOutput), tool.called (in the stream),
   tool.started, tool.finished (index of the assistant message, callId, isError, preview), call.started (index, call,
   provider, model, assembly totals and problems), call.ended (outcome, usage), turn.waiting (reason, attempt, inMs, text),
-  turn.error (message).
-- Not yet: the usage-limit pause (`waiting_reset`, T7), fitting oversized pictures (PA3), turning another provider's
-  tool calls into text when the model changes (PA1 second half), undo/redo, built-in tools.
+  turn.error (message), turn.limit (reason, until, untilFrom, carryOnAt, text), turn.carryOn (why: "reset" | "user").
+  SessionSummary also has `limit` and `carryOnAtReset`.
+- Not yet: shrinking JPEG, GIF and WebP pictures (needs a decoder or an outside program), undo/redo, built-in tools.

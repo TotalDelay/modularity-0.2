@@ -129,7 +129,7 @@ test("route blocks of a sign-in come first, without a cache mark; pieces follow 
   ]);
 });
 
-test("usage: input, cache read, cache write and output, updated by the end of the answer", async () => {
+test("usage has the shared meaning (input without cache reads and writes, given apart), updated by the end of the answer", async () => {
   const { fetch } = testFetch([{
     stream: [
       messageStart({ input_tokens: 7, cache_read_input_tokens: 18000, cache_creation_input_tokens: 2500, output_tokens: 1 }),
@@ -339,4 +339,21 @@ test("route pieces: the sign-in's own blocks, labelled, so the app can show them
     { text: "billing line", source: { id: "signin-route", label: "Route (required by this sign-in route)" } },
   ]);
   assert.deepEqual(await createClaudeProvider({ signIn: testSignIn }).routePieces("claude-test-1"), []);
+});
+
+test("a send reports the route's blocks as a routePieces event before the answer; a route without blocks sends none", async () => {
+  const { fetch } = testFetch([{ stream: textAnswer }, { stream: textAnswer }]);
+  const signIn: ClaudeSignIn = {
+    id: "route",
+    label: "Route",
+    prepare: () => Promise.resolve({ headers: {}, betas: [], routeBlocks: ["billing line"], query: {} }),
+  };
+  const events = await collect(createClaudeProvider({ signIn, fetch }).send(plainRequest(), never));
+  assert.deepEqual(events[0], {
+    type: "routePieces",
+    pieces: [{ text: "billing line", source: { id: "signin-route", label: "Route (required by this sign-in route)" } }],
+  });
+  assert.equal(events.filter((event) => event.type === "routePieces").length, 1);
+  const plain = await collect(createClaudeProvider({ signIn: testSignIn, fetch }).send(plainRequest(), never));
+  assert.equal(plain.some((event) => event.type === "routePieces"), false);
 });

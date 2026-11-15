@@ -1,6 +1,6 @@
 // The files of one session, all inside <data>/sessions/<session-id>/:
 //   session.json      { format, id, environmentId, agentModuleId, title, titleFromUser, state, error, waiting,
-//                       queue, createdAt, updatedAt, calls, images }   (format 1 also fixes the layout below)
+//                       limit, carryOnAtReset, queue, createdAt, updatedAt, calls, images }   (format 1 also fixes the layout below)
 //   messages.jsonl    one message per line, exactly as sent to the model (picture paths are relative to the folder)
 //   meta.jsonl        screen-only facts keyed by message index: { format, index, at, from, call? } or { format, index, at, change }
 //   draft.json        { format, text }   the half-typed text
@@ -16,7 +16,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { StorageError, isMissing } from "../storage/errors.ts";
 import { messageOf, readFormatFile, writeFileAtomic, writeFormatFile } from "../storage/format-file.ts";
 import type { ImagePart, Message } from "../../providers/types.ts";
-import type { CallRecord, ImageInput, MessageMeta, QueuedMessage, SessionState, Waiting } from "./types.ts";
+import type { CallRecord, ImageInput, LimitWait, MessageMeta, QueuedMessage, SessionState, Waiting } from "./types.ts";
 
 export const SESSIONS_FOLDER = "sessions";
 export const SESSION_FORMAT = 1;
@@ -34,6 +34,8 @@ export type SessionJson = {
   state: SessionState;
   error: string | null;
   waiting: Waiting | null;
+  limit: LimitWait | null;
+  carryOnAtReset: boolean;
   queue: QueuedMessage[];
   createdAt: number;
   updatedAt: number;
@@ -49,7 +51,7 @@ export type MetaLine =
 export const sessionsRoot = (dataDir: string) => join(dataDir, SESSIONS_FOLDER);
 export const sessionFolder = (dataDir: string, id: string) => join(dataDir, SESSIONS_FOLDER, id);
 
-const STATES: SessionState[] = ["idle", "running", "error"];
+const STATES: SessionState[] = ["idle", "running", "error", "waiting_reset"];
 
 export async function makeSessionFolder(folder: string): Promise<void> {
   await mkdir(folder, { recursive: true });
@@ -77,6 +79,8 @@ export async function readSessionJson(folder: string): Promise<SessionJson> {
     state: data.state as SessionState,
     error: typeof data.error === "string" ? data.error : null,
     waiting: (data.waiting ?? null) as Waiting | null,
+    limit: (data.limit ?? null) as LimitWait | null,
+    carryOnAtReset: data.carryOnAtReset === true,
     queue: data.queue as QueuedMessage[],
     createdAt: data.createdAt as number,
     updatedAt: data.updatedAt as number,
@@ -193,7 +197,8 @@ export async function writeCall(folder: string, record: CallRecord): Promise<voi
 export async function readCall(folder: string, number: number): Promise<CallRecord> {
   const data = await readFormatFile(callFile(folder, number), "The call file", CALL_FORMAT);
   const { format: _format, ...record } = data;
-  return record as CallRecord;
+  // Call files written before this field was kept have no route pieces recorded.
+  return { routePieces: [], ...record } as unknown as CallRecord;
 }
 
 export function pieceHash(text: string): string {

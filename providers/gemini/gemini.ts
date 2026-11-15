@@ -2,14 +2,20 @@
 // The provider translates the request (translate.ts), lets the route sign in and wrap it
 // (route.ts), and turns the streamed answer into provider events (stream.ts).
 
-import type { Provider, ProviderEvent, ProviderRequest } from "../types.ts";
-import { errorText, retryAfterSeconds, retryableStatus, RouteError } from "./route.ts";
+import type { ImageLimits, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
+import { errorText, retryAfterSeconds, retryableStatus, RouteError, usageLimitOf } from "./route.ts";
 import type { Fetch, GeminiRoute, RouteCall } from "./route.ts";
 import { AnswerReader, sseData, streamError } from "./stream.ts";
 import { toGeminiRequest } from "./translate.ts";
 
 /** Settings for a Gemini provider; signIn is the route from signin-official/ or signin-personal/. */
 export type GeminiOptions = { signIn: GeminiRoute; fetch?: Fetch; id?: string; label?: string };
+
+/**
+ * Gemini's picture limits as this app keeps them: Google scales every picture down to 3072 px a side itself, so
+ * larger ones only cost bytes; 3.75 MB per picture keeps several pictures inside Google's 20 MB per request.
+ */
+export const geminiImageLimits: ImageLimits = { maxSide: 3072, maxBytes: Math.floor((5 * 1024 * 1024 * 3) / 4) };
 
 const stopped: ProviderEvent = { type: "done", reason: "stopped" };
 
@@ -58,6 +64,8 @@ async function* answer(route: GeminiRoute, fetch: Fetch, request: ProviderReques
     const retryable = response.ok || retryableStatus(response.status) || (refused && !!route.signInRefused);
     const wait = retryAfterSeconds(response.headers, text);
     const after = wait === undefined ? "" : ` (retry after ${wait} s)`;
+    const usageLimit = usageLimitOf(response.status, response.headers, text);
+    if (usageLimit) return yield { type: "error", message: `${where}: the usage limit is reached: ${errorText(text)}`, retryable: false, usageLimit };
     return yield failure(`${where}: Google answered with ${status}: ${errorText(text)}${after}`, retryable);
   }
 
@@ -101,6 +109,7 @@ export function createGeminiProvider(options: GeminiOptions): Provider {
   return {
     id: options.id ?? "gemini",
     label: options.label ?? "Gemini",
+    imageLimits: { ...geminiImageLimits },
     models: () => route.models(),
     send: (request, signal) => answer(route, fetch, request, signal),
   };

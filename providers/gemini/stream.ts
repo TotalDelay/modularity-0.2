@@ -142,7 +142,12 @@ export class AnswerReader {
     return this.release();
   }
 
-  /** The usage so far as a provider event; input excludes what was read from Google's cache. */
+  /**
+   * The usage so far as a provider event, in the shared meaning of providers/types.ts: Google's prompt count
+   * includes what was read from its cache, so that part is taken out of input and given as cacheRead. Google
+   * reports no cache writes (its implicit cache is written for free), so cacheWrite is 0. Output counts the
+   * answer and the thinking.
+   */
   usageEvent(): UsageEvent | undefined {
     const usage = this.usage;
     if (!usage) return undefined;

@@ -4,8 +4,9 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { ModelInfo, Piece, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
+import type { ImageLimits, ModelInfo, Piece, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
 import type { ClaudePurpose, ClaudeRoute, ClaudeSignIn } from "./signin.ts";
+import { usageLimitOf } from "./limits.ts";
 import { readModelPage, type ClaudeModel } from "./models.ts";
 import { buildBody, type ClaudeBody, type ReadImage } from "./request.ts";
 import { readAnswer } from "./stream.ts";
@@ -37,6 +38,13 @@ export type ClaudeProvider = Provider & {
 };
 
 const modelListFormat = 1;
+
+/**
+ * Claude's picture limits: 5 MB per picture as sent (base64, so 3.75 MB of file), and 2000 px a side when a
+ * request holds many pictures (8000 px otherwise). 2000 px is used always: Claude itself scales pictures down
+ * below that size before reading them, so nothing is lost, and a session never meets the many-pictures limit.
+ */
+export const claudeImageLimits: ImageLimits = { maxSide: 2000, maxBytes: Math.floor((5 * 1024 * 1024 * 3) / 4) };
 
 const apiVersion = "2023-06-01";
 
@@ -134,6 +142,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
 
   async function* send(request: ProviderRequest, signal: AbortSignal): AsyncGenerator<ProviderEvent> {
     const purpose: ClaudePurpose = { kind: "messages", model: request.model };
+    let reported = false;
     // At most two attempts: the second only when the sign-in learned why the first was refused.
     for (let attempt = 1; ; attempt++) {
       if (signal.aborted) {
@@ -155,6 +164,10 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
         yield { type: "error", message: `Could not prepare the request to Claude: ${(error as Error).message}`, retryable: false };
         return;
       }
+      // The route's own blocks are text the model receives that is not a piece: report it before sending.
+      // A second attempt reports again only when it differs from the first (none then, so none now is no news).
+      if (route.routeBlocks.length > 0 || reported) yield { type: "routePieces", pieces: piecesOf(route) };
+      reported = route.routeBlocks.length > 0;
       const text = JSON.stringify(body);
       const headers = headersFor(route, text.length > longContextSize ? [longContextBeta] : []);
       headers.accept = "text/event-stream";
@@ -186,7 +199,13 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
       if (attempt === 1 && signIn.learnFromRefusal?.(purpose, response.status, reply)) continue;
       const retryAfter = Number(response.headers.get("retry-after"));
       const wait = retryAfter > 0 ? ` (Claude asks to wait ${retryAfter} s)` : "";
-      yield { type: "error", message: `Claude ${response.status}: ${errorText(reply)}${wait}`, retryable: retryableStatus(response.status) };
+      const message = `Claude ${response.status}: ${errorText(reply)}${wait}`;
+      const usageLimit = usageLimitOf(response.status, response.headers);
+      if (usageLimit) {
+        yield { type: "error", message: `Claude's usage limit is reached: ${errorText(reply)}`, retryable: false, usageLimit };
+        return;
+      }
+      yield { type: "error", message, retryable: retryableStatus(response.status) };
       return;
     }
   }
@@ -237,15 +256,20 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
     return found.map((model) => structuredClone(model.info));
   }
 
-  async function routePieces(model: string): Promise<Piece[]> {
-    const route = await signIn.prepare({ kind: "messages", model });
+  /** The route's blocks as pieces, labelled with the sign-in route that requires them. */
+  function piecesOf(route: ClaudeRoute): Piece[] {
     const source = { id: `signin-${signIn.id}`, label: `${signIn.label} (required by this sign-in route)` };
     return route.routeBlocks.map((text) => ({ text, source }));
+  }
+
+  async function routePieces(model: string): Promise<Piece[]> {
+    return piecesOf(await signIn.prepare({ kind: "messages", model }));
   }
 
   return {
     id: "claude",
     label: "Claude",
+    imageLimits: { ...claudeImageLimits },
     models,
     knownModels: () => [...catalog.values()].map((model) => structuredClone(model.info)),
     modelListProblem: () => problem,
