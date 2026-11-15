@@ -68,4 +68,9 @@
   --wire-text-width: 560px;
   --wire-label-width: 300px;
   --port-size: 10px;
+
+  /* the Chat view */
+  --chat-width: 900px;          /* the column of messages and the typing box */
+  --chat-gutter: 110px;         /* the label left of each message */
+  --chat-side-width: 264px;     /* the list of sessions */
 }
