@@ -1,0 +1,49 @@
+/* Shared style values for every view: colours, type and spacing (the look of the old app).
+   Views use these variables, never their own colour or size numbers. */
+@font-face { font-family: "Inter"; src: url("../fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Inter"; src: url("../fonts/InterVariable-Italic.woff2") format("woff2"); font-weight: 100 900; font-style: italic; }
+@font-face { font-family: "Plex Mono"; src: url("../fonts/IBMPlexMono-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Plex Mono"; src: url("../fonts/IBMPlexMono-Medium.ttf"); font-weight: 500; }
+
+:root {
+  /* colours: backgrounds from darkest to lightest, then text, then signals */
+  --bg-darker: #090909;   /* bars, boxes, inputs */
+  --bg-dark: #0d0d0d;     /* the page; hover inside bars */
+  --bg: #121212;
+  --bg-light: #1e1e1e;
+  --sel: #2a2a2a;         /* a selected row */
+  --muted: #333;          /* box borders */
+  --fg-dark: #555;        /* faint text, small labels */
+  --fg-light: #8a8a8d;    /* secondary text */
+  --fg: #bebebe;          /* normal text */
+  --bright: #eaeaea;      /* titles, chosen things */
+  --accent: #e68e0d;      /* the chosen option; something needs the user */
+  --accent-hi: #f59e0b;
+  --red: #d35f5f;         /* errors */
+  --amber: #ffc107;
+  --line: color-mix(in srgb, var(--fg) 9%, var(--bg-darker));       /* dividing lines */
+  --line-soft: color-mix(in srgb, var(--fg) 5%, var(--bg-darker));  /* the grid behind the main area */
+
+  /* type */
+  --sans: "Inter", sans-serif;
+  --mono: "Plex Mono", monospace;
+  --text: 15px;           /* body */
+  --text-small: 13.5px;   /* rows, lists */
+  --text-tiny: 11px;      /* facts in grey, mono numbers */
+  --text-label: 10px;     /* small uppercase labels and bar buttons */
+  --text-title: 18px;
+  --label-spacing: .14em; /* letter spacing of uppercase labels */
+  --line-height: 1.6;
+
+  /* spacing and sizes */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 28px;
+  --space-7: 32px;
+  --bar-line-height: 40px; /* one bar line; a box menu option has the same height */
+  --button-height: 30px;
+  --grid-size: 64px;       /* the grid drawn behind the main area */
+}

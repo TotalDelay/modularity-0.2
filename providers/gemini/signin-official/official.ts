@@ -1,5 +1,5 @@
 // Sign-in with an API key against Google's public Gemini API (generativelanguage.googleapis.com).
-// The key is read on every call, first from <data folder>/signin/gemini-api-key.json
+// The key is read on every call, first from <data folder>/secrets/gemini-api-key.json
 // ({ "format": 1, "apiKey": "..." }), else from the GEMINI_API_KEY environment variable.
 // Google's public API has no cache marks inside a request, so cache pins are not supported.
 
@@ -21,13 +21,13 @@ export type OfficialOptions = { dataFolder: string; fetch?: Fetch; env?: Record<
 
 /** Where the key file lives inside a data folder. */
 export function apiKeyFile(dataFolder: string): string {
-  return join(dataFolder, "signin", "gemini-api-key.json");
+  return join(dataFolder, "secrets", "gemini-api-key.json");
 }
 
 /** Saves the key into the data folder, readable only by this user. */
 export async function saveApiKey(dataFolder: string, apiKey: string): Promise<void> {
   const file = apiKeyFile(dataFolder);
-  await mkdir(join(dataFolder, "signin"), { recursive: true });
+  await mkdir(join(dataFolder, "secrets"), { recursive: true });
   await writeFile(file, JSON.stringify({ format: 1, apiKey }, null, 2) + "\n", { mode: 0o600 });
 }
 

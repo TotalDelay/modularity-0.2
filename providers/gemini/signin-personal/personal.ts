@@ -1,7 +1,7 @@
 // Personal sign-in: a Google account signed in the way Google's Antigravity app does, sending
 // through Google's Code Assist service. Removable: nothing outside this folder imports it, and the
 // provider works without it. One account only; no switching, no other makers' models.
-// The sign-in is kept in <data folder>/signin/gemini-personal.json (format 1), written by login.ts.
+// The sign-in is kept in <data folder>/secrets/gemini-personal.json (format 1), written by login.ts.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -43,7 +43,7 @@ export type PersonalOptions = { dataFolder: string; fetch?: Fetch };
 
 /** Where the sign-in file lives inside a data folder. */
 export function credentialsFile(dataFolder: string): string {
-  return join(dataFolder, "signin", "gemini-personal.json");
+  return join(dataFolder, "secrets", "gemini-personal.json");
 }
 
 /** Reads the sign-in file; a missing file means "not signed in". */
@@ -69,7 +69,7 @@ export async function readCredentials(dataFolder: string): Promise<PersonalCrede
 
 /** Writes the sign-in file, readable only by this user. */
 export async function writeCredentials(dataFolder: string, credentials: PersonalCredentials): Promise<void> {
-  await mkdir(join(dataFolder, "signin"), { recursive: true });
+  await mkdir(join(dataFolder, "secrets"), { recursive: true });
   await writeFile(credentialsFile(dataFolder), JSON.stringify(credentials, null, 2) + "\n", { mode: 0o600 });
 }
 
