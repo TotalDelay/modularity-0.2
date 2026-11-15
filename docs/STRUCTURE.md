@@ -103,7 +103,8 @@ SIGTERM, SIGINT or SIGHUP stop it cleanly: live streams end, connections close, 
 **Routes.** `server/router.ts`: `router.add(method, "/things/:id", handler)`; the handler gets
 `{ params, query, body, request, response }` and returns any JSON value (200; `undefined` → `{ ok: true }`),
 `withStatus(201, value)`, or `RESPONDED` after writing the answer itself. Throw `new HttpError(404, "plain
-message")` for a known failure; any other throw is a 500. Every error goes back as `{ error: "<message>" }`
+message")` for a known failure; the router's `statusOf` option gives the status of other errors (the app
+maps storage errors, see below); anything else is a 500. Every error goes back as `{ error: "<message>" }`
 and is logged. Bodies must be JSON (`content-type: application/json`), at most 10 MB. A path with a route
 but another method gets 405. Put a group of routes in `server/routes/<name>.ts` as
 `register<Name>Routes(router, deps)` and call it in `startApp`.
@@ -134,7 +135,60 @@ functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open w
 settings rebuilt by `os/linux/desktop-env.ts`, for anything opened on the screen) and
 `processIdentity(pid)` (`os/process.ts`, Linux: /proc). Tests of a door use a stand-in command first in PATH.
 
-**Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)` and `waitUntil`.
+**Storage routes (job app-wiring).** `startApp` opens the store on the data folder (`openStore`), logs each
+problem the index found (`data folder problem: <path>: <message>`) and hands `{ store, publish }` to the route
+groups in `server/routes/`: `data-folder.ts`, `environments.ts`, `modules.ts`, `module-files.ts`, `wires.ts`
+(shared bits in `storage-routes.ts`). `app.store` is the open store. JSON in and out; ids are the storage ids.
+A file path travels in the query, encoded (`?path=${encodeURIComponent("notes/plan.md")}`), so it may hold "/".
+
+| Method | Address | Body | Answer |
+|--------|---------|------|--------|
+| GET    | `/problems` | | `{ problems: [{ path, message }] }` |
+| POST   | `/reindex` | | `{ problems }` (reads the data folder again) |
+| GET    | `/environments` | | `{ environments: [Environment] }` (by name) |
+| POST   | `/environments` | `{ name, description? }` | 201 `{ environment }` |
+| GET    | `/environments/:id` | | `{ environment, modules: [ModuleSummary], wires: [Wire] }` |
+| PUT    | `/environments/:id/name` | `{ name }` | `{ environment }` |
+| PUT    | `/environments/:id/description` | `{ description }` | `{ environment }` |
+| DELETE | `/environments/:id` | | `{ ok: true }` (its modules, files and wires go too) |
+| POST   | `/environments/:id/modules` | `{ kind: "agent", label, settings: { provider, model, effort } }` or `{ kind: "context", label }` | 201 `{ module }` |
+| GET    | `/modules/:id` | | `{ module }` |
+| PUT    | `/modules/:id/label` | `{ label }` | `{ module }` |
+| PUT    | `/modules/:id/settings` | `{ settings }` | `{ module }` |
+| DELETE | `/modules/:id` | | `{ ok: true }` (wires to and from it go too) |
+| GET    | `/modules/:id/files` | | `{ files: [{ path, size }] }` (by path) |
+| GET    | `/modules/:id/file?path=<p>` | | `{ path, text }` |
+| PUT    | `/modules/:id/file?path=<p>` | `{ text }` | `{ ok: true }` (makes folders; replaces) |
+| DELETE | `/modules/:id/file?path=<p>` | | `{ ok: true }` |
+| GET    | `/environments/:id/wires` | | `{ wires: [Wire] }` (all of the environment) |
+| POST   | `/environments/:id/wires` | `{ from, to, delivers, position? }` | 201 `{ wire }` (no position: last) |
+| DELETE | `/environments/:id/wires/:wireId` | | `{ ok: true }` |
+| PUT    | `/environments/:id/wires/:wireId/position` | `{ position }` | `{ wires }` (into its target, in order) |
+| GET    | `/environments/:id/wires-into/:moduleId` | | `{ wires }` (into that module, in order) |
+| PUT    | `/environments/:id/wires-into/:moduleId` | `{ wires: [wireId, …] }` (every one, new order) | `{ wires }` |
+
+Shapes are those of `core/storage/types.ts`: Environment `{ id, name, description, folder }`, module
+`{ id, environmentId, kind, label, settings, folder }`, ModuleSummary (same without settings), Wire
+`{ id, from, to, delivers, position }` with delivers `{ kind: "whole" }`, `{ kind: "files", files }` or
+`{ kind: "lines", file, from, to }`.
+
+Errors answer `{ error: "<message>" }`; a storage error keeps its message unchanged (show it as is):
+not-found 404, invalid 400, conflict 409 (say a duplicate wire), too-new and unreadable 422 (a stored file
+the app will not read: the request was fine, the data is not). A body that is not a JSON object, a missing
+`?path=` or a wrong `text`/`wires` field is 400; a wire id not in the environment of the address is 404.
+
+Live events, one after each successful change (all carry `at`; then reload what you show from the routes):
+
+| Type | Fields | Sent after |
+|------|--------|------------|
+| `environment.changed` | `environment`, `deleted?: true` | create, rename, description, delete |
+| `module.changed` | `environment`, `module`, `deleted?: true`, `wires?` (ids removed with a deleted module) | create, label, settings, delete |
+| `module.files.changed` | `environment`, `module`, `path`, `deleted?: true` | write, delete of a file |
+| `wires.changed` | `environment`, `target` (the module the wires go into), `wires` (ids involved; after a reorder all of them in the new order), `deleted?: true` | add, remove, move, reorder |
+| `data.reindexed` | `problems` (how many) | `POST /reindex`: anything may have changed, reload all |
+
+**Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)`, `waitUntil`,
+`startTestApp(t)` (temp data folder, port 0, cleaned up), `call(url, method, address, body?)` and `withoutTime(event)`.
 
 ## Context assembly (`core/assembly/`)
 

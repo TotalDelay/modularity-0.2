@@ -1,4 +1,37 @@
 // Helpers for the server's tests only (not used by the app).
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { startApp } from "./app.ts";
+import type { App } from "./app.ts";
+
+// Starts an app on a fresh temp data folder and port 0; stops it and removes the folder after the test.
+// `prepare` may put files into the data folder before the app opens it.
+export async function startTestApp(
+  t: { after(fn: () => unknown): void },
+  options: { prepare?: (dataDir: string) => void; log?: (line: string) => void } = {},
+): Promise<App> {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "app-test-"));
+  try {
+    options.prepare?.(dataDir);
+    const app = await startApp({ dataDir, port: 0, log: options.log ?? (() => {}) });
+    t.after(async () => {
+      await app.stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+    return app;
+  } catch (error) {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+// An event without its time (after checking it has one), for exact comparisons.
+export function withoutTime(event: Record<string, unknown>): Record<string, unknown> {
+  const { at, ...rest } = event;
+  if (typeof at !== "number") throw new Error(`The event has no time: ${JSON.stringify(event)}`);
+  return rest;
+}
 
 export type EventReader = {
   // Waits for the next event that fits; fails after `ms`.
@@ -63,4 +96,19 @@ export async function waitUntil(check: () => boolean, ms = 3000, what = "the con
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+// A JSON request to a running app: the status and the parsed answer.
+export async function call(
+  url: string,
+  method: string,
+  address: string,
+  body?: unknown,
+): Promise<{ status: number; body: any }> {
+  const response = await fetch(url + address, {
+    method,
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text === "" ? undefined : JSON.parse(text) };
 }
