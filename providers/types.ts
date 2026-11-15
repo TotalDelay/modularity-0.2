@@ -27,11 +27,19 @@ export type TextPart = { type: "text"; text: string };
 /** A picture inside a message, given as a file on disk that the provider reads when sending. */
 export type ImagePart = { type: "image"; path: string; mediaType: string };
 
-/** Thinking the model did earlier; signature is the provider's opaque token, sent back unchanged. */
-export type ThinkingPart = { type: "thinking"; text: string; signature?: string };
+/**
+ * Thinking the model did earlier; signature is the provider's opaque token, sent back unchanged.
+ * provider is the id of the provider that made it (filled in by core when it stores what was streamed).
+ */
+export type ThinkingPart = { type: "thinking"; text: string; signature?: string; provider?: string };
 
-/** A tool call the model made; id links it to its result, input is the parsed JSON arguments. */
-export type ToolCallPart = { type: "toolCall"; id: string; name: string; input: JsonObject; signature?: string };
+/**
+ * A tool call the model made; id links it to its result, input is the parsed JSON arguments.
+ * provider is the id of the provider that made it (filled in by core when it stores what was streamed).
+ */
+export type ToolCallPart = {
+  type: "toolCall"; id: string; name: string; input: JsonObject; signature?: string; provider?: string;
+};
 
 /** The answer to one tool call, matched to it by callId; isError marks a failed tool run. */
 export type ToolResultPart = { type: "toolResult"; callId: string; content: (TextPart | ImagePart)[]; isError?: boolean };
