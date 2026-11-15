@@ -275,3 +275,34 @@ test("with the built-in fetch against a local stand-in server, streaming and an 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("usage has the shared meaning: input without what was read from the cache, output with thinking", async () => {
+  const { gemini } = provider([sseResponse([
+    {
+      ...text("ok", { finishReason: "STOP" }),
+      usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 800, toolUsePromptTokenCount: 40, candidatesTokenCount: 10, thoughtsTokenCount: 5 },
+    },
+  ])]);
+  const events = await collect(gemini.send(request(), never));
+  assert.deepEqual(events.find((event) => event.type === "usage"), { type: "usage", input: 240, cacheRead: 800, cacheWrite: 0, output: 15 });
+});
+
+test("a used-up quota is the usage limit (not retried, reset from the wait asked for); a short wait is retried", async () => {
+  const daily = { error: { code: 429, message: "Quota exceeded for metric: generate_content_requests_per_day", status: "RESOURCE_EXHAUSTED" } };
+  const capacity = { error: { code: 429, message: "You have exhausted your capacity on this model. Your quota will reset after 2h30m5s." } };
+  const short = { error: { code: 429, message: "Quota exceeded", details: [{ retryDelay: "20s" }] } };
+  const { gemini } = provider([jsonResponse(daily, 429), jsonResponse(capacity, 429), jsonResponse(short, 429)]);
+  const before = Date.now();
+  const [one] = await collect(gemini.send(request(), never));
+  assert.deepEqual(one, {
+    type: "error", retryable: false, usageLimit: {},
+    message: "Gemini (test, gemini-test): the usage limit is reached: Quota exceeded for metric: generate_content_requests_per_day",
+  });
+  const [two] = await collect(gemini.send(request(), never));
+  assert.equal(two?.type === "error" && two.retryable, false);
+  const resetAt = two?.type === "error" ? two.usageLimit?.resetAt ?? 0 : 0;
+  assert.ok(resetAt >= before + 9005_000 && resetAt <= Date.now() + 9005_000, String(resetAt));
+  const [three] = await collect(gemini.send(request(), never));
+  assert.equal(three?.type === "error" && three.retryable, true);
+  assert.equal(three?.type === "error" && three.usageLimit, undefined);
+});

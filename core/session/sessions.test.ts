@@ -9,7 +9,8 @@ import { pieceHash } from "./files.ts";
 import type { Tool } from "./types.ts";
 import type { Message, ProviderRequest } from "../../providers/types.ts";
 
-const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+// A real one-pixel PNG: pictures are checked against the provider's limits before each call.
+const PNG = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
 
 const readJson = async (path: string) => JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
 const readJsonl = async (path: string) =>

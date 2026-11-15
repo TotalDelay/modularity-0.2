@@ -369,3 +369,35 @@ test("a cut-off call is repaired before the next call; the repair goes in front 
   const { messages } = await again.sessions.loadSession(session.id);
   assert.deepEqual(messages.slice(0, 3), sent);
 });
+
+test("the call record keeps the pieces the sign-in route added, labelled, beside the module pieces", async (t) => {
+  const route = { text: "billing line", source: { id: "signin-route", label: "Route (required by this sign-in route)" } };
+  const lab = await makeLab(t, [
+    [{ type: "routePieces", pieces: [route] }, { type: "text", text: "ok" }],
+    [{ type: "text", text: "again" }],
+  ]);
+  const session = await lab.sessions.createSession({ environmentId: lab.environmentId, agentModuleId: lab.agentId });
+  await lab.sessions.send(session.id, "hi");
+  await lab.sessions.whenIdle(session.id);
+  await lab.sessions.send(session.id, "more");
+  await lab.sessions.whenIdle(session.id);
+  const one = await lab.sessions.loadCall(session.id, 1);
+  assert.deepEqual(one.routePieces, [{ source: route.source, text: "billing line", size: 12 }]);
+  assert.deepEqual(one.pieceTexts, ["first text\n", "second text\n"]);
+  assert.deepEqual((await lab.sessions.loadCall(session.id, 2)).routePieces, []);
+});
+
+test("a send goes straight to running: no idle state is published between the send and the turn", async (t) => {
+  const lab = await makeLab(t, [[{ type: "text", text: "one" }], [{ type: "error", message: "broken", retryable: false }], [{ type: "text", text: "two" }]]);
+  const session = await lab.sessions.createSession({ environmentId: lab.environmentId, agentModuleId: lab.agentId });
+  for (const words of ["first", "second", "third"]) {
+    const from = lab.events.all.length;
+    const sent = await lab.sessions.send(session.id, words);
+    assert.equal(sent.session.state, "running");
+    await lab.sessions.whenIdle(session.id);
+    const states = lab.events.all.slice(from).flatMap((e) => (e.type === "session.changed" ? [e.summary.state] : []));
+    const end = words === "second" ? "error" : "idle";
+    assert.equal(states.at(-1), end);
+    assert.deepEqual([...new Set(states.slice(0, -1))], ["running"], `${words}: ${states.join(", ")}`);
+  }
+});

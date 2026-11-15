@@ -2,8 +2,9 @@
 // Before every model call (not once per turn) it reads the agent module, assembles the context, asks for the
 // tools, puts queued words in, repairs unanswered tool calls, and keeps a file of exactly what was sent.
 // Tool calls of a step run side by side; their results go back in one user message with any queued words.
-// Temporary trouble is waited out (2, 4, 8 … 30 s) until it works or the user stops; a refusal or any other
-// error ends the turn in state "error" with the words as they came.
+// Temporary trouble is waited out (2, 4, 8 … 30 s) until it works or the user stops; the usage-window limit is not
+// tried again: the turn ends in state "waiting_reset" with the reset time (sessions.ts carries on later); a refusal
+// or any other error ends the turn in state "error" with the words as they came.
 
 import { assembleContext } from "../assembly/assemble.ts";
 import type { Store } from "../storage/store.ts";
@@ -14,13 +15,14 @@ import {
 } from "./history.ts";
 import { cutReason, publishFor } from "./live.ts";
 import type { Changes, LiveSession } from "./live.ts";
+import { allFitted, fitPictures, limitsOf } from "./pictures.ts";
 import { runToolCalls } from "./tools.ts";
 import { thrownTrouble, waitingText } from "./trouble.ts";
 import type { ContextAssembly } from "../assembly/types.ts";
 import type { ProviderRegistry } from "../../providers/registry.ts";
 import type { MessagePart, Provider, ProviderRequest, ToolDefinition } from "../../providers/types.ts";
 import type { AgentSettings } from "../storage/types.ts";
-import type { CallOutcome, CallRecord, CallUsage, MessageMeta, SessionState, Tool, ToolSource } from "./types.ts";
+import type { CallOutcome, CallRecord, CallUsage, LimitWait, MessageMeta, SessionState, Tool, ToolSource } from "./types.ts";
 
 export type TurnDeps = {
   store: Store;
@@ -29,7 +31,12 @@ export type TurnDeps = {
   changes: Changes;
   retryDelay: (attempt: number) => number;
   toolGraceMs: number;
+  /** How long after a usage-limit reset a session that wished so carries on by itself. */
+  resetMarginMs: number;
 };
+
+/** The wait for a usage-limit reset when the provider names no time. */
+export const GUESSED_RESET_MS = 60 * 60 * 1000;
 
 /** Runs the turn to its end. Never throws: a failure ends the turn in state "error" with its message. */
 export async function runTurn(live: LiveSession, deps: TurnDeps): Promise<void> {
@@ -56,6 +63,15 @@ async function loop(live: LiveSession, deps: TurnDeps): Promise<void> {
     const prepared = await prepareCall(live, deps);
     if (cutReason(live) === "shutdown") return;
     if (cutReason(live) === "stop") return finishStopped(live, changes);
+    const limits = limitsOf(prepared.provider);
+    try {
+      await fitPictures(live, changes, limits, prepared.provider.label);
+    } catch (error) {
+      return fail(live, changes, messageOf(error));
+    }
+    if (cutReason(live) === "shutdown") return;
+    if (cutReason(live) === "stop") return finishStopped(live, changes);
+    if (!allFitted(live, limits)) continue; // a picture came in while fitting: fit it too before calling
 
     // From here to the call nothing waits, so no message can slip in between what is stored and what is sent.
     takeQueue(live, changes);
@@ -75,6 +91,7 @@ async function loop(live: LiveSession, deps: TurnDeps): Promise<void> {
       return finishStopped(live, changes);
     }
     if (outcome.kind === "error") {
+      if (outcome.usageLimit) return waitForReset(live, deps, outcome.message, outcome.usageLimit.resetAt);
       if (!outcome.retryable) return fail(live, changes, outcome.message);
       attempt += 1;
       await waitBeforeRetry(live, deps, outcome.message, attempt);
@@ -149,7 +166,7 @@ async function callModel(
   const record: CallRecord = {
     number, startedAt: Date.now(), endedAt: null, environmentId: live.record.environmentId,
     agentModuleId: live.record.agentModuleId, provider: provider.id, model: settings.model, effort: settings.effort,
-    pieces, tools: definitions, messages: { count: live.messages.length, lastParts: last?.content.length ?? 0 },
+    pieces, routePieces: [], tools: definitions, messages: { count: live.messages.length, lastParts: last?.content.length ?? 0 },
     assembly: assembly.report, outcome: null, usage: null, estimatedOutput: 0,
   };
   await writeCall(live.folder, record);
@@ -177,6 +194,8 @@ async function callModel(
         } else if (event.type === "toolCall") {
           gather.toolCall(event);
           publishFor(changes, live, { type: "tool.called", index, call: number, callId: event.id, name: event.name, input: event.input });
+        } else if (event.type === "routePieces") {
+          record.routePieces = event.pieces.map((piece) => ({ source: { ...piece.source }, text: piece.text, size: piece.text.length }));
         } else if (event.type === "usage") {
           usage = { input: event.input, cacheRead: event.cacheRead, cacheWrite: event.cacheWrite, output: event.output };
         } else if (event.type === "done") {
@@ -184,6 +203,7 @@ async function callModel(
           break;
         } else {
           outcome = { kind: "error", message: event.message, retryable: event.retryable };
+          if (event.usageLimit) outcome.usageLimit = { ...event.usageLimit };
           break;
         }
       }
@@ -273,7 +293,35 @@ function setState(live: LiveSession, changes: Changes, state: SessionState, erro
   live.record.state = state;
   live.record.error = error;
   live.record.waiting = null;
+  live.record.limit = null;
   changes.saved(live);
+}
+
+/**
+ * The usage limit is reached: the turn ends in state waiting_reset with the reset time and publishes it. Queued
+ * words stay queued; they go in when the session carries on (by itself after the reset when it wished so, see
+ * sessions.ts, or when the user says so).
+ */
+function waitForReset(live: LiveSession, deps: TurnDeps, reason: string, resetAt: number | undefined): void {
+  const until = resetAt ?? Date.now() + GUESSED_RESET_MS;
+  const limit: LimitWait = {
+    reason, until, untilFrom: resetAt === undefined ? "guess" : "provider",
+    carryOnAt: live.record.carryOnAtReset ? until + deps.resetMarginMs : null,
+  };
+  live.record.state = "waiting_reset";
+  live.record.error = null;
+  live.record.waiting = null;
+  live.record.limit = limit;
+  deps.changes.saved(live);
+  publishFor(deps.changes, live, { type: "turn.limit", ...limit, text: limitText(limit) });
+}
+
+/** The words the screen shows while a session waits for a usage-limit reset. */
+export function limitText(limit: LimitWait): string {
+  const when = new Date(limit.until).toISOString();
+  const guess = limit.untilFrom === "guess" ? " (the provider named no time; this is a guess)" : "";
+  const next = limit.carryOnAt === null ? "waiting for you to carry on" : "carries on by itself after the reset";
+  return `Usage limit reached: ${limit.reason}. It resets at ${when}${guess}; ${next}.`;
 }
 
 /** Ends the turn in error. Queued words go into the conversation first, so they are seen and not sent by themselves. */

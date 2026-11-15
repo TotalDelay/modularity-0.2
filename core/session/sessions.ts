@@ -17,6 +17,8 @@ import { DEFAULT_TITLE, RESTARTED_TEXT, TITLE_MAX, collapseSpaces, findUnanswere
 import { isSessionId, newSessionId } from "./ids.ts";
 import { flush, makeChanges, makeLive, publishFor, queueWrite, summaryOf } from "./live.ts";
 import type { LiveSession } from "./live.ts";
+import { limitsOf, whyTooBig } from "./pictures.ts";
+import { isPng } from "./png.ts";
 import { DEFAULT_TOOL_GRACE_MS } from "./tools.ts";
 import { defaultRetryDelay } from "./trouble.ts";
 import { repair, runTurn, takeQueue } from "./turn.ts";
@@ -35,7 +37,12 @@ export type SessionsOptions = {
   retryDelay?: (attempt: number) => number;
   /** How long a stopped or cancelled tool may take to answer by itself. Default 3 s. */
   toolGraceMs?: number;
+  /** How long after a usage-limit reset a session that wished so carries on by itself. Default 30 s. */
+  resetMarginMs?: number;
 };
+
+/** The default wait after a usage-limit reset before carrying on by itself. */
+export const DEFAULT_RESET_MARGIN_MS = 30_000;
 
 export type SendOptions = {
   /** Cut the answer now streaming (or the wait before a retry) and put these words in at once. */
@@ -46,18 +53,29 @@ export type SendOptions = {
 
 export type SendResult = { queued: boolean; session: SessionSummary };
 
-export type RecoveryReport = { resumed: string[]; settled: string[]; problems: { path: string; message: string }[] };
+/** What recover() did: carried on (resumed), set idle (settled), left waiting for a usage-limit reset (waiting). */
+export type RecoveryReport = {
+  resumed: string[]; settled: string[]; waiting: string[]; problems: { path: string; message: string }[];
+};
 
 export type Sessions = {
-  createSession(input: { environmentId: string; agentModuleId: string; title?: string }): Promise<SessionSummary>;
+  /** carryOnAtReset: carry on by itself after a usage-limit reset (default false: wait for the user). */
+  createSession(input: { environmentId: string; agentModuleId: string; title?: string; carryOnAtReset?: boolean }): Promise<SessionSummary>;
   listSessions(environmentId?: string): Promise<SessionList>;
   loadSession(id: string): Promise<SessionView>;
   renameSession(id: string, title: string): Promise<SessionSummary>;
   getDraft(id: string): Promise<string>;
   setDraft(id: string, text: string): Promise<void>;
   send(id: string, text: string, images?: ImageInput[], options?: SendOptions): Promise<SendResult>;
-  /** Send now for words already queued: cuts the answer streaming or the wait, then calls again with them. */
+  /**
+   * Send now for words already queued: cuts the answer streaming or the wait, then calls again with them.
+   * While the session waits for a usage-limit reset it carries on now (as carryOn).
+   */
   sendNow(id: string): Promise<void>;
+  /** Ends the wait for a usage-limit reset now: queued words go in and the call is made again. 409 when not waiting. */
+  carryOn(id: string): Promise<SessionSummary>;
+  /** Sets the wish to carry on by itself after a usage-limit reset; a session waiting now follows it at once. */
+  setCarryOnAtReset(id: string, carryOn: boolean): Promise<SessionSummary>;
   /** Stops the turn: the call and every running tool; waits until the session is idle. */
   stop(id: string): Promise<SessionSummary>;
   /** Cancels one running tool call; false when no such call runs. */
@@ -80,10 +98,13 @@ export function openSessions(options: SessionsOptions): Sessions {
   const deps: TurnDeps = {
     store: options.store, providers: options.providers, tools: options.tools ?? [], changes,
     retryDelay: options.retryDelay ?? defaultRetryDelay, toolGraceMs: options.toolGraceMs ?? DEFAULT_TOOL_GRACE_MS,
+    resetMarginMs: options.resetMarginMs ?? DEFAULT_RESET_MARGIN_MS,
   };
   const loaded = new Map<string, Promise<LiveSession>>();
   /** The sessions whose loading has finished, for the few calls that cannot wait (cancelTool). */
   const ready = new Map<string, LiveSession>();
+  /** One timer per session waiting for a usage-limit reset that carries on by itself. */
+  const resetTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let closing = false;
 
   function folderOf(id: string): string {
@@ -124,6 +145,7 @@ export function openSessions(options: SessionsOptions): Sessions {
     if (session.turn || closing) return;
     const after = () => {
       session.turn = null;
+      if (session.record.state === "waiting_reset") return armReset(session);
       // Words queued in the very moment the turn ended start the next one.
       if (session.record.queue.length > 0) start(session);
     };
@@ -135,6 +157,77 @@ export function openSessions(options: SessionsOptions): Sessions {
       queueWrite(session, () => writeSessionJson(session.folder, snapshot));
       session.turn = null;
     });
+  }
+
+  function disarmReset(session: LiveSession): void {
+    const timer = resetTimers.get(session.record.id);
+    if (timer !== undefined) clearTimeout(timer);
+    resetTimers.delete(session.record.id);
+  }
+
+  /** A session waiting for a reset that wished to carry on by itself gets its timer (again); others get none. */
+  function armReset(session: LiveSession): void {
+    disarmReset(session);
+    const limit = session.record.limit;
+    if (closing || session.record.state !== "waiting_reset" || !limit || limit.carryOnAt === null) return;
+    const timer = setTimeout(() => {
+      resetTimers.delete(session.record.id);
+      // A timer may fire a millisecond early; never carry on before the time promised.
+      if (Date.now() < (session.record.limit?.carryOnAt ?? 0)) return armReset(session);
+      carryOnFrom(session, "reset");
+    }, Math.max(0, limit.carryOnAt - Date.now()));
+    resetTimers.set(session.record.id, timer);
+  }
+
+  /** Ends the wait for a reset: the queued words go in and the turn starts again. False when it was not waiting. */
+  function carryOnFrom(session: LiveSession, why: "reset" | "user"): boolean {
+    if (closing || session.turn || session.record.state !== "waiting_reset") return false;
+    disarmReset(session);
+    session.record.state = "running";
+    session.record.limit = null;
+    publishFor(changes, session, { type: "turn.carryOn", why });
+    if (session.record.queue.length > 0) takeQueue(session, changes);
+    else changes.saved(session);
+    start(session);
+    return true;
+  }
+
+  /** Whether the session waits for a usage-limit reset (no turn runs then). */
+  function waitingForReset(session: LiveSession): boolean {
+    return !session.turn && session.record.state === "waiting_reset";
+  }
+
+  /**
+   * A picture over the provider's limits that this app cannot shrink (not a PNG) is refused before it joins the
+   * conversation: once in, it would make every later call fail. PNG pictures are fitted before each call instead.
+   */
+  async function refuseUnfittable(agentModuleId: string, images: ImageInput[]): Promise<void> {
+    if (images.length === 0) return;
+    let provider;
+    try {
+      const agent = await options.store.loadModule(agentModuleId);
+      provider = agent.kind === "agent" ? options.providers.get(agent.settings.provider) : undefined;
+    } catch (error) {
+      if (error instanceof StorageError && error.code === "not-found") return; // the turn says so when it runs
+      throw error;
+    }
+    if (!provider) return;
+    const limits = limitsOf(provider);
+    for (const [index, image] of images.entries()) {
+      let bytes: Uint8Array;
+      try {
+        bytes = "data" in image ? image.data : new Uint8Array(await readFile(image.path));
+      } catch (error) {
+        if (isMissing(error)) continue; // saving the picture reports it
+        throw error;
+      }
+      if (isPng(bytes)) continue;
+      const why = whyTooBig(bytes, limits);
+      if (why !== undefined) {
+        throw new StorageError("invalid", `Picture ${index + 1} cannot be sent to ${provider.label}: ${why}, and this app can ` +
+          "shrink only PNG pictures by itself. Send a smaller copy or a PNG.");
+      }
+    }
   }
 
   async function whenIdle(id: string): Promise<void> {
@@ -161,13 +254,17 @@ export function openSessions(options: SessionsOptions): Sessions {
         throw new StorageError("invalid", `The agent "${agent.label}" is not in that environment.`);
       }
       const title = input.title === undefined ? "" : checkTitle(input.title);
+      if (input.carryOnAtReset !== undefined && typeof input.carryOnAtReset !== "boolean") {
+        throw new StorageError("invalid", "carryOnAtReset must be true or false.");
+      }
       const id = newSessionId();
       const folder = sessionFolder(dataDir, id);
       await makeSessionFolder(folder);
       const now = Date.now();
       const record: SessionJson = {
         id, environmentId: input.environmentId, agentModuleId: agent.id, title: title || DEFAULT_TITLE,
-        titleFromUser: title !== "", state: "idle", error: null, waiting: null, queue: [], createdAt: now, updatedAt: now,
+        titleFromUser: title !== "", state: "idle", error: null, waiting: null, limit: null,
+        carryOnAtReset: input.carryOnAtReset === true, queue: [], createdAt: now, updatedAt: now,
         calls: 0, images: 0,
       };
       await writeSessionJson(folder, record);
@@ -244,6 +341,7 @@ export function openSessions(options: SessionsOptions): Sessions {
       const from = sendOptions.from ?? "user";
       const session = await live(id);
       const record = session.record;
+      await refuseUnfittable(record.agentModuleId, images);
       const parts = [];
       for (const image of images) {
         record.images += 1;
@@ -258,11 +356,18 @@ export function openSessions(options: SessionsOptions): Sessions {
         queueWrite(session, () => writeDraft(session.folder, ""));
         publishFor(changes, session, { type: "session.draft", text: "" });
       }
-      const queued = session.turn !== null;
+      const waiting = waitingForReset(session);
+      const queued = session.turn !== null || waiting;
       if (queued) {
         changes.saved(session);
-        if (sendOptions.now) triggerNow(session);
+        if (sendOptions.now) {
+          if (waiting) carryOnFrom(session, "user");
+          else triggerNow(session);
+        }
       } else {
+        // Straight to running: the words joining the conversation are published with the state they start.
+        record.state = "running";
+        record.error = null;
         takeQueue(session, changes);
         start(session);
       }
@@ -271,11 +376,42 @@ export function openSessions(options: SessionsOptions): Sessions {
     },
 
     async sendNow(id) {
-      triggerNow(await live(id));
+      const session = await live(id);
+      if (waitingForReset(session)) carryOnFrom(session, "user");
+      else triggerNow(session);
+    },
+
+    async carryOn(id) {
+      const session = await live(id);
+      if (!carryOnFrom(session, "user")) {
+        throw new StorageError("conflict", "The session is not waiting for a usage limit to reset.");
+      }
+      await flush(session);
+      return summaryOf(session);
+    },
+
+    async setCarryOnAtReset(id, carryOn) {
+      if (typeof carryOn !== "boolean") throw new StorageError("invalid", "carryOnAtReset must be true or false.");
+      const session = await live(id);
+      session.record.carryOnAtReset = carryOn;
+      const limit = session.record.limit;
+      if (limit) limit.carryOnAt = carryOn ? limit.until + deps.resetMarginMs : null;
+      changes.saved(session);
+      armReset(session);
+      await flush(session);
+      return summaryOf(session);
     },
 
     async stop(id) {
       const session = await live(id);
+      if (waitingForReset(session)) {
+        // Stop ends the wait: queued words go into the conversation (seen, not sent), the session is idle.
+        disarmReset(session);
+        takeQueue(session, changes);
+        session.record.state = "idle";
+        session.record.limit = null;
+        changes.saved(session);
+      }
       if (session.turn) {
         session.abortReason = "stop";
         session.callAbort?.abort();
@@ -315,7 +451,7 @@ export function openSessions(options: SessionsOptions): Sessions {
     },
 
     async recover() {
-      const report: RecoveryReport = { resumed: [], settled: [], problems: [] };
+      const report: RecoveryReport = { resumed: [], settled: [], waiting: [], problems: [] };
       for (const name of await listSessionFolders(dataDir)) {
         if (!isSessionId(name)) continue;
         let session: LiveSession;
@@ -323,6 +459,12 @@ export function openSessions(options: SessionsOptions): Sessions {
           session = await live(name);
         } catch (error) {
           report.problems.push({ path: sessionFolder(dataDir, name), message: messageOf(error) });
+          continue;
+        }
+        if (session.record.state === "waiting_reset" && !session.turn) {
+          // Still waiting for its reset: the timer is set again when it wished to carry on by itself.
+          report.waiting.push(name);
+          armReset(session);
           continue;
         }
         if (session.record.state !== "running" || session.turn) continue;
@@ -346,6 +488,8 @@ export function openSessions(options: SessionsOptions): Sessions {
 
     async close() {
       closing = true;
+      for (const timer of resetTimers.values()) clearTimeout(timer);
+      resetTimers.clear();
       const all = [...ready.values()];
       for (const session of all) {
         if (!session.turn) continue;
