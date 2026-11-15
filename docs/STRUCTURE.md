@@ -59,3 +59,28 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
    The provider must work with `signin-personal/` deleted, so nothing else imports from it directly.
 4. Test it with recorded streams beside the code; never call the real service or read real sign-ins.
 5. Register it where the app starts (with `registry.register(...)`) and add a line here.
+
+## Core storage (`core/storage/`)
+
+- `openStore(dataDir)` in `store.ts` gives one instance's data folder: environments, modules (with their
+  files) and wires. Plain files are the truth; the index (`id-index.ts`, id -> folder) is rebuilt from them
+  at start and by `reindex()`, and a lookup that misses re-reads the folder once, so folders renamed by hand
+  keep working. Changes run one at a time. Errors are `StorageError` (`errors.ts`) with a `code`
+  (not-found, invalid, conflict, too-new, unreadable) and a plain message.
+- On disk (`records.ts` has the names and format numbers, all format 1 for now):
+  ```
+  <data>/environments/<env-folder>/environment.json   { format, id "env_…", name, description }
+                                   wires.json         { format, wires: [{ id "wire_…", from, to, delivers, position }] }
+                                   modules/<module-folder>/module.json   { format, id "mod_…", kind, label, settings }
+                                                           files/…       the module's content
+  ```
+  Folder names are made from the name or label (`folder-names.ts`) and follow renames; ids never change.
+- Every JSON file starts with `"format"`; a newer number than the code knows is refused (`too-new`), never
+  read. Writes go to a hidden file beside the target and are renamed into place (`format-file.ts`).
+- Kinds: `agent` (settings are exactly provider, model, effort; no files) and `context` (no settings; its
+  files are its content). Paths inside `files/` are checked by `file-paths.ts` and may not escape, also not
+  through links.
+- A wire delivers `{ kind: "whole" }`, `{ kind: "files", files }` or `{ kind: "lines", file, from, to }`
+  (1-based, both ends included); `position` is its place (0 = first) among the wires into the same target in
+  that environment (`wire-order.ts`). Wires name modules by id only; for now both ends must be in the
+  environment the wire is drawn in (one check in `addWire`, the file format does not need it).

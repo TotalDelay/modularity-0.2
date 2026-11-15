@@ -1,0 +1,58 @@
+// The shapes storage hands out and takes in.
+
+/** An environment as stored in its environment.json; folder is its folder name under environments/. */
+export type EnvironmentRecord = { id: string; name: string; description: string; folder: string };
+
+export type ModuleKind = "agent" | "context";
+
+/** An agent module holds which model it runs on and nothing else: every word it receives comes from other modules. */
+export type AgentSettings = { provider: string; model: string; effort: string };
+
+/** A context module has no settings yet; its files are its content. */
+export type ContextSettings = Record<string, never>;
+
+type ModuleBase = {
+  id: string;
+  environmentId: string;
+  label: string;
+  /** The module's folder name under its environment's modules/ folder; follows the label. */
+  folder: string;
+};
+
+export type AgentModule = ModuleBase & { kind: "agent"; settings: AgentSettings };
+export type ContextModule = ModuleBase & { kind: "context"; settings: ContextSettings };
+export type ModuleRecord = AgentModule | ContextModule;
+
+/** What createModule takes. */
+export type NewModule =
+  | { kind: "agent"; label: string; settings: AgentSettings }
+  | { kind: "context"; label: string; settings?: ContextSettings };
+
+/** A short view of a module, as lists give it. */
+export type ModuleSummary = { id: string; environmentId: string; kind: ModuleKind; label: string; folder: string };
+
+/** One file inside a module's files/ folder; path is relative and uses "/". */
+export type ModuleFile = { path: string; size: number };
+
+/**
+ * Exactly what a wire delivers from its source module:
+ * the whole module, some named files of it, or a range of lines (1-based, both ends included) of one file.
+ */
+export type Delivery =
+  | { kind: "whole" }
+  | { kind: "files"; files: string[] }
+  | { kind: "lines"; file: string; from: number; to: number };
+
+/**
+ * A wire from one module to another, stored in the environment where it was drawn.
+ * from and to are permanent module ids, so they keep working when folders are renamed (and can later
+ * name modules of other environments). position is its place (0 = first) among the wires that the
+ * target receives in this environment.
+ */
+export type Wire = { id: string; from: string; to: string; delivers: Delivery; position: number };
+
+/** What addWire takes; without a position the wire goes last. */
+export type NewWire = { from: string; to: string; delivers: Delivery; position?: number };
+
+/** Something the index found wrong in the data folder; the rest of the data is still usable. */
+export type IndexProblem = { path: string; message: string };
