@@ -39,8 +39,11 @@ export type ToolResultPart = { type: "toolResult"; callId: string; content: (Tex
 /** Anything a message can contain. */
 export type MessagePart = TextPart | ImagePart | ThinkingPart | ToolCallPart | ToolResultPart;
 
-/** One message of the conversation; tool results travel in user messages, tool calls in assistant messages. */
-export type Message = { role: "user" | "assistant"; content: MessagePart[] };
+/**
+ * One message of the conversation; tool results travel in user messages, tool calls in assistant messages.
+ * cachePin, when set (placed by core, shown to the user), caches everything up to and including this message.
+ */
+export type Message = { role: "user" | "assistant"; content: MessagePart[]; cachePin?: CachePin };
 
 /** Any JSON value. */
 export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
@@ -75,8 +78,11 @@ export type UsageEvent = { type: "usage"; input: number; cacheRead: number; cach
 /** Why an answer ended normally. */
 export type DoneReason = "end" | "toolUse" | "maxTokens" | "refused" | "stopped";
 
-/** The answer ended; always the last event unless an error came instead. */
-export type DoneEvent = { type: "done"; reason: DoneReason };
+/** Why the model refused, as far as the provider says: its category, its explanation, its raw answer as JSON text. */
+export type RefusalDetails = { category?: string; explanation?: string; raw: string };
+
+/** The answer ended; always the last event unless an error came instead. refusal may come with reason "refused". */
+export type DoneEvent = { type: "done"; reason: DoneReason; refusal?: RefusalDetails };
 
 /** The request failed; message is shown to the user, retryable says whether trying again may help. */
 export type ErrorEvent = { type: "error"; message: string; retryable: boolean };
