@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ImageLimits, ModelInfo, Piece, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
 import type { ClaudePurpose, ClaudeRoute, ClaudeSignIn } from "./signin.ts";
+import { claudeCacheRules } from "./cache-rules.ts";
 import { usageLimitOf } from "./limits.ts";
 import { readModelPage, type ClaudeModel } from "./models.ts";
 import { buildBody, type ClaudeBody, type ReadImage } from "./request.ts";
@@ -270,6 +271,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions): ClaudeProv
     id: "claude",
     label: "Claude",
     imageLimits: { ...claudeImageLimits },
+    cacheRules: claudeCacheRules,
     models,
     knownModels: () => [...catalog.values()].map((model) => structuredClone(model.info)),
     modelListProblem: () => problem,

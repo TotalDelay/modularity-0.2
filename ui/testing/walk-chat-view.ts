@@ -124,7 +124,9 @@ try {
   await step("what was sent: the exact pieces in order, messages and usage", async () => {
     await a.click("[data-test=what-was-sent][data-call='1']");
     await a.waitFor("document.querySelector('[data-test=sent-pieces]')", "the call to be read");
-    const { call: record } = await call<{ call: { pieceTexts: string[]; pieces: { source: { label: string } }[] } }>("GET", `/sessions/${sessionId}/calls/1`);
+    const { call: record } = await call<{
+      call: { pieceTexts: string[]; pieces: { source: { label: string } }[]; usage: { input: number; cacheRead: number; cacheWrite: number; output: number } };
+    }>("GET", `/sessions/${sessionId}/calls/1`);
     assert.deepEqual(record.pieceTexts, [rules, style]);
     const shown = await texts(a, "[data-test=sent-panel][data-call='1'] [data-piece] .cx-piece-text");
     assert.deepEqual(shown, record.pieceTexts);
@@ -132,7 +134,11 @@ try {
     assert.deepEqual(heads, ["House rules · rules.md", "House rules · style.md"]);
     assert.equal(await a.eval("document.querySelectorAll('[data-test=sent-panel] [data-route]').length"), 0);
     assert.match(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-messages]"), /^Message 1 of this chat, exactly as shown above\.$/);
-    assert.equal(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-usage]"), "Input100Cache read0Cache write0Output20");
+    // The fake provider's usage comes from its pretend cache (the agent's conversation pin writes it): shown as recorded.
+    const used = record.usage;
+    assert.ok(used.cacheWrite > 0, "the first call wrote the cache");
+    assert.equal(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-usage]"),
+      `Input${used.input}Cache read${used.cacheRead}Cache write${used.cacheWrite}Output${used.output}`);
   });
 
   await step("words typed while it works are queued; Send now", async () => {

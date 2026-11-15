@@ -45,7 +45,14 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
   provider with the same id is refused.
 - `providers/fake/fake.ts`: `createFakeProvider({ answers })` for tests. Each `send()` plays the next
   scripted answer (events plus `{ type: "wait", ms }` pauses) and records a copy of the request in
-  `fake.requests`, so tests can check the exact pieces and their order.
+  `fake.requests`, so tests can check the exact pieces and their order. `cacheRules` makes it take pins (without: none,
+  like Gemini); a scripted usage step is sent as written (a test says "read" or "not read"); with `cache: createFakeCache(rules)`
+  (`fake/cache.ts`, a pretend cache per model: pinned prefixes written, read back by a later request with the same start
+  while their time lasts, nothing under the minimum) an answer without a usage step gets its usage from that cache.
+- **Cache pins** (`types.ts`): a provider that takes pins has `cacheRules(model)` → `{ most, longerFirst, minimumTokens,
+  minimumKnown }`; without it (Gemini) core sends no pins and says so. `cacheScope` is set by `server/provider-setup.ts`
+  to the sign-in route ("official" / "personal"), so warmth is kept apart per route. Claude: `claude/cache-rules.ts`
+  (4 pins, longer first, per-model minimums from Anthropic's documentation; 4096 as a marked guess for unlisted models).
 - `providers/claude/claude.ts`: `createClaudeProvider({ signIn, fetch?, baseUrl?, modelListFile? })` with a sign-in piece from
   `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
   or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
@@ -100,17 +107,19 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
   at start and by `reindex()`, and a lookup that misses re-reads the folder once, so folders renamed by hand
   keep working. Changes run one at a time. Errors are `StorageError` (`errors.ts`) with a `code`
   (not-found, invalid, conflict, too-new, unreadable) and a plain message.
-- On disk (`records.ts` has the names and format numbers, all format 1 for now):
+- On disk (`records.ts` has the names and format numbers; module.json and wires.json are written as format 2 only while
+  they hold an agent's `conversationPin` or a wire's `pin`, else format 1, so older versions still read them):
   ```
   <data>/environments/<env-folder>/environment.json   { format, id "env_…", name, description }
-                                   wires.json         { format, wires: [{ id "wire_…", from, to, delivers, position }] }
+                                   wires.json         { format, wires: [{ id "wire_…", from, to, delivers, position, pin? }] }
                                    modules/<module-folder>/module.json   { format, id "mod_…", kind, label, settings }
                                                            files/…       the module's content
   ```
   Folder names are made from the name or label (`folder-names.ts`) and follow renames; ids never change.
 - Every JSON file starts with `"format"`; a newer number than the code knows is refused (`too-new`), never
   read. Writes go to a hidden file beside the target and are renamed into place (`format-file.ts`).
-- Kinds: `agent` (settings are exactly provider, model, effort; no files) and `context` (no settings; its
+- Kinds: `agent` (settings are exactly provider, model, effort and, once set, `conversationPin` "off" | "5m" | "1h"; missing
+  reads as "5m" (`conversationPinOf`), and settings sent without it keep the stored one; no files) and `context` (no settings; its
   files are its content). Paths inside `files/` are checked by `file-paths.ts` and may not escape, also not
   through links.
 - A wire delivers `{ kind: "whole" }`, `{ kind: "files", files }` or `{ kind: "lines", file, from, to }`
@@ -255,7 +264,8 @@ A file path travels in the query, encoded (`?path=${encodeURIComponent("notes/pl
 | POST   | `/environments/:id/modules` | `{ kind: "agent", label, settings: { provider, model, effort } }` or `{ kind: "context", label }` | 201 `{ module }` |
 | GET    | `/modules/:id` | | `{ module }` |
 | PUT    | `/modules/:id/label` | `{ label }` | `{ module }` |
-| PUT    | `/modules/:id/settings` | `{ settings }` | `{ module }` |
+| PUT    | `/modules/:id/settings` | `{ settings }` | `{ module }` (an agent's `conversationPin` is kept when not named) |
+| PUT    | `/modules/:id/conversation-pin` | `{ conversationPin: "off" \| "5m" \| "1h" }` | `{ module }` (agents only; module.changed) |
 | DELETE | `/modules/:id` | | `{ ok: true }` (wires to and from it go too) |
 | GET    | `/modules/:id/files` | | `{ files: [{ path, size }] }` (by path) |
 | GET    | `/modules/:id/file?path=<p>` | | `{ path, text }` |
@@ -265,9 +275,12 @@ A file path travels in the query, encoded (`?path=${encodeURIComponent("notes/pl
 | POST   | `/environments/:id/wires` | `{ from, to, delivers, position? }` | 201 `{ wire }` (no position: last) |
 | DELETE | `/environments/:id/wires/:wireId` | | `{ ok: true }` |
 | PUT    | `/environments/:id/wires/:wireId/position` | `{ position }` | `{ wires }` (into its target, in order) |
+| PUT    | `/environments/:id/wires/:wireId/pin` | `{ pin: "5m" \| "1h" \| null }` | `{ wire }` (null takes it off; wires.changed) |
+| DELETE | `/environments/:id/wires/:wireId/pin` | | `{ wire }` (without pin; wires.changed) |
 | GET    | `/environments/:id/wires-into/:moduleId` | | `{ wires }` (into that module, in order) |
 | PUT    | `/environments/:id/wires-into/:moduleId` | `{ wires: [wireId, …] }` (every one, new order) | `{ wires }` |
-| GET    | `/environments/:id/assembly/:agentId` | | `{ pieces, report }` of `assembleContext` (404 when the agent is not in that environment) |
+| GET    | `/environments/:id/assembly/:agentId` | | `{ pieces, report }` of `agentAssembly` (core/cache/report.ts: pins checked for the agent's provider and model, warmth filled in; 404 when the agent is not in that environment) |
+| POST   | `/cache-warmth/rebuild` | | `{ problems }`: the warmth file made again from the call files |
 | GET    | `/environments/:id/layout/context` | | `{ positions: { <module id>: { x, y } } }` (every module; missing ones get a free place) |
 | PUT    | `/environments/:id/layout/context` | `{ positions: { <module id>: { x, y } } }` (only those that moved) | `{ positions }` (complete) |
 
@@ -288,7 +301,7 @@ Live events, one after each successful change (all carry `at`; then reload what 
 | `environment.changed` | `environment`, `deleted?: true` | create, rename, description, delete |
 | `module.changed` | `environment`, `module`, `deleted?: true`, `wires?` (ids removed with a deleted module) | create, label, settings, delete |
 | `module.files.changed` | `environment`, `module`, `path`, `deleted?: true` | write, delete of a file |
-| `wires.changed` | `environment`, `target` (the module the wires go into), `wires` (ids involved; after a reorder all of them in the new order), `deleted?: true` | add, remove, move, reorder |
+| `wires.changed` | `environment`, `target` (the module the wires go into), `wires` (ids involved; after a reorder all of them in the new order), `deleted?: true` | add, remove, move, reorder, pin set or taken off |
 | `layout.changed` | `environment`, `view` ("context"), `modules` (ids that moved) | `PUT …/layout/context` |
 | `data.reindexed` | `problems` (how many) | `POST /reindex`: anything may have changed, reload all |
 
@@ -325,7 +338,9 @@ Gemini's personal sign-in takes the client secret only from `GEMINI_PERSONAL_CLI
 
 **The test-only fake provider.** `./start --fake-provider` (or `startApp({ fakeProvider: true })`) registers
 `server/fake-provider.ts` as provider "fake" (model "fake-model"): every message gets the same short text in four chunks
-250 ms apart and made-up usage. `fakeProvider: { answer: [...] }` gives tests their own script. Never registered without it.
+250 ms apart; it takes cache pins (`FAKE_CACHE_RULES`: 4, longer first, from 10 tokens) and its usage comes from a pretend
+cache kept for the life of the app (`providers/fake/cache.ts`), so warmth can be tried by hand. `fakeProvider: { answer: [...] }`
+gives tests their own script (a usage step in it is sent as written). Never registered without it.
 Test instance: `./start --data "$(mktemp -d)" --port 4391 --no-resume --fake-provider`, then make an agent with
 `settings: { provider: "fake", model: "fake-model", effort: "low" }`.
 
@@ -394,7 +409,34 @@ Live events of this part (besides the session events below, which carry `session
   unreadable-module, agent-source, missing-file, unreadable-file, lines-beyond-end (the existing lines are
   sent), empty-file (no piece: there is no text), no-files. Everything else is still assembled.
 - Pure reading, files read fresh on every call. Throws only when the agent itself is missing or is not an agent.
-- `pinFor()` in `assemble.ts` is the one place where cache pins will be set; for now no piece carries one.
+- `assembleContext(store, env, agent, pinContext?)`: `pinFor()` in `assemble.ts` is the one place where pins are set on
+  pieces: a wire's `pin` goes on the last piece that wire delivers; a pinned wire that delivers nothing gets the problem
+  `pin-caches-nothing` ("this … pin caches nothing"). Nothing else ever adds a pin.
+- `pins.ts`: `pinContextOf(settings, provider)` (provider, model, its `cacheRules`, the conversation pin) and `reportPins` →
+  `report.pins` `{ provider, model, takesPins (null: provider not set up), rules, conversationPin { pin, fromDefault }, list,
+  problems }`. `list`: wire pins in piece order, then the conversation pin; each `{ kind, wireId, pin, afterPiece, after
+  (plain words), coversTokens (estimate of the pieces up to and including it; route text and tools not counted),
+  plusConversation, sent, piecesFingerprint, warmth }`. Problems `{ code, wireId, message, blocksCall }`: too-many-pins
+  (names those past the limit), pin-order (a 1 h pin after a 5 m one), pin-too-short (certain, or "probably" with the
+  number used), pins-ignored ("Gemini does not take cache pins; pins are ignored for this agent."), pins-unchecked,
+  pin-caches-nothing. `refusalOf(pins)`: the words of the blocking ones; the turn refuses the call with exactly them.
+  `report.totals` also has `pins` and `pinProblems`.
+
+## Cache warmth (`core/cache/`)
+
+- `warmth.ts` `openWarmth(dataDir)` (one per sessions, `sessions.warmth`): per agent, provider, sign-in route
+  (`cacheScope`), model and pin (the conversation pin also per session), `WarmthEntry` (`types.ts`) with the fingerprint
+  of everything the provider saw up to the pin (`fingerprint.ts`: route text, tools, pieces, messages), the piece texts
+  alone, the call, `at`, `warmUntil`, state. After every call with usage (`applyCall`): same prefix and still warm → read
+  something: "confirmed" (renewed to the call's start + pin time), read nothing: "not-used"; otherwise wrote: "written",
+  only read: "confirmed", neither: "not-used". The conversation pin counts as the same prefix when the call carries on
+  from the call that set it (`SentPin.continues`). Shown (`reportEntry`, `addWarmth`) as `{ provider, scope, model, session,
+  at, warmUntil, state, warm, words }`, also "expired" (time ran out) and "changed" (piece text before the pin changed);
+  per pin newest first, one per model. Usage cannot tell which pin was read: any read counts for every unchanged pin.
+- `<data>/cache-warmth.json` `{ format: 1, entries }`: only an index, rebuilt from the call files (each keeps `pins` and
+  `cacheScope`) when missing or unreadable (the reason is logged at start) or by `POST /cache-warmth/rebuild`; entries cold
+  for a day are dropped when written. A write that fails is told in the event, never silent.
+- `report.ts` `agentAssembly({ store, providers, warmth }, env, agent)`: the assembly with pins checked and warmth filled in.
 
 ## Sessions and the turn (`core/session/`)
 
@@ -411,7 +453,7 @@ Live events of this part (besides the session events below, which carry `session
                            meta.jsonl      screen-only facts by message index { format, index, at, from, call? } / { format, index, at, change }
                            draft.json      { format, text }
                            calls/0001.json { format, number, provider, model, effort, pieces [{ sha256, source, cachePin? }], routePieces [{ source, text, size }], tools,
-                                             messages { count, lastParts }, assembly (the full report), outcome, usage, estimatedOutput, … }
+                                             messages { count, lastParts }, assembly (the full report), cacheScope, pins, outcome, usage, estimatedOutput, … }
                            pieces/<sha256>.txt   every distinct piece text, stored once
                            images/0001.png       the session's pictures (sent and from tools); messages point to them
   ```
@@ -445,6 +487,11 @@ Live events of this part (besides the session events below, which carry `session
   (length), text.chunk / thinking.chunk (index of the answer, call, text, estimatedOutput), tool.called (in the stream),
   tool.started, tool.finished (index of the assistant message, callId, isError, preview), call.started (index, call,
   provider, model, assembly totals and problems), call.ended (outcome, usage), turn.waiting (reason, attempt, inMs, text),
-  turn.error (message), turn.limit (reason, until, untilFrom, carryOnAt, text), turn.carryOn (why: "reset" | "user").
+  turn.error (message), turn.limit (reason, until, untilFrom, carryOnAt, text), turn.carryOn (why: "reset" | "user"), warmth.changed (environment, agent, entries, problem).
   SessionSummary also has `limit` and `carryOnAtReset`.
+- Cache pins in the turn: wire pins come with the pieces, the agent's conversation pin goes on the last message of every
+  call (only in the request and the call file; messages.jsonl stays as typed), both only when the provider has `cacheRules`
+  (else stripped). A blocking pin problem ends the turn in error with the report's words before anything is sent. The call
+  file keeps `cacheScope` and `pins` (`SentPin`: kind, id, pin, fingerprints, messageCount, continues); then the warmth is
+  updated and `warmth.changed` published (`environment`, `agent`, `entries`, `problem`; reload the assembly report).
 - Not yet: shrinking JPEG, GIF and WebP pictures (needs a decoder or an outside program), undo/redo, built-in tools.

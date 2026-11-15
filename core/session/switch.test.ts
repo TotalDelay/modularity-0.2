@@ -177,7 +177,8 @@ test("Gemini to Claude: Gemini's thinking is left out, its tool call and result 
       },
       { role: "user", content: [{ type: "text", text: "[Tool read result]: file text" }] },
       { role: "assistant", content: [{ type: "text", text: "Done." }] },
-      { role: "user", content: [{ type: "text", text: "And now?" }] },
+      // The agent's conversation pin (default 5 m) on the last message: Claude takes pins.
+      { role: "user", content: [{ type: "text", text: "And now?", cache_control: { type: "ephemeral", ttl: "5m" } }] },
     ],
     tools: [{ name: "read", description: "Reads a file.", input_schema: read.inputSchema }],
     thinking: { type: "adaptive", display: "summarized" },

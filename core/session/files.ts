@@ -197,8 +197,8 @@ export async function writeCall(folder: string, record: CallRecord): Promise<voi
 export async function readCall(folder: string, number: number): Promise<CallRecord> {
   const data = await readFormatFile(callFile(folder, number), "The call file", CALL_FORMAT);
   const { format: _format, ...record } = data;
-  // Call files written before this field was kept have no route pieces recorded.
-  return { routePieces: [], ...record } as unknown as CallRecord;
+  // Call files written before these fields were kept have no route pieces, cache scope or pins recorded.
+  return { routePieces: [], cacheScope: null, pins: [], ...record } as unknown as CallRecord;
 }
 
 export function pieceHash(text: string): string {

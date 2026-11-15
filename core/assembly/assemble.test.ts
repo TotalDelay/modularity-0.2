@@ -78,7 +78,7 @@ test("an agent with no wires gets no pieces and no problems", async (t) => {
   assert.deepEqual(result.pieces, []);
   assert.deepEqual(result.report.wires, []);
   assert.deepEqual(result.report.problems, []);
-  assert.deepEqual(result.report.totals, { wires: 0, pieces: 0, characters: 0, estimatedTokens: 0, problems: 0 });
+  assert.deepEqual(result.report.totals, { wires: 0, pieces: 0, characters: 0, estimatedTokens: 0, problems: 0, pins: 1, pinProblems: 1 });
   assert.deepEqual(result.report.agent, { id: agent.id, label: "Agent" });
   assert.match(result.report.tokenEstimate, /estimate/i);
 });

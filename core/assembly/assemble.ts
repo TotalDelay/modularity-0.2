@@ -6,20 +6,30 @@
 //   Nothing is added: no headings, no paths, no wrappers. Words the user wants around it go in a file.
 // - Problems are reported per wire and the rest is still assembled; nothing is dropped without a problem.
 // - Pure reading: nothing on disk changes, and every file is read fresh on each call (no caching).
+// - Cache pins are only those the user placed: a wire's pin goes on the last piece it delivers (pinFor), and the
+//   report lists every pin with its problems (pins.ts) for the agent's provider and model (the PinContext).
 
 import { StorageError } from "../storage/errors.ts";
 import type { Store } from "../storage/store.ts";
 import type { ModuleRecord, Wire } from "../storage/types.ts";
 import type { CachePin, Piece } from "../../providers/types.ts";
 import { countLines, cutLines } from "./lines.ts";
+import { pinContextOf, pinWords, reportPins } from "./pins.ts";
+import type { PinContext } from "./pins.ts";
 import type {
   AssemblyProblemCode, AssemblyReport, ContextAssembly, PieceReport, WireReport,
 } from "./types.ts";
 
 export const TOKEN_ESTIMATE = "Estimated as characters / 4, rounded up per piece; a rough guide, not the model's own count.";
 
-/** Builds the pieces for one agent module from the wires into it in this environment, and the report of them. */
-export async function assembleContext(store: Store, environmentId: string, agentModuleId: string): Promise<ContextAssembly> {
+/**
+ * Builds the pieces for one agent module from the wires into it in this environment, and the report of them.
+ * pins says what the pins are checked against (pinContextOf: the agent's provider and model); without it the
+ * provider counts as not set up.
+ */
+export async function assembleContext(
+  store: Store, environmentId: string, agentModuleId: string, pins?: PinContext,
+): Promise<ContextAssembly> {
   const agent = await store.loadModule(agentModuleId);
   if (agent.kind !== "agent") {
     throw new StorageError("invalid", `"${agent.label}" is a context module; context is assembled for agent modules.`);
@@ -31,6 +41,7 @@ export async function assembleContext(store: Store, environmentId: string, agent
 
   const allPieces = reports.flatMap((report) => report.pieces);
   const problems = reports.flatMap((report) => report.problems);
+  const pinsReport = reportPins(pieces, reports, pins ?? pinContextOf(agent.settings, undefined));
   const report: AssemblyReport = {
     agent: { id: agent.id, label: agent.label },
     wires: reports,
@@ -41,14 +52,17 @@ export async function assembleContext(store: Store, environmentId: string, agent
       characters: allPieces.reduce((sum, piece) => sum + piece.characters, 0),
       estimatedTokens: allPieces.reduce((sum, piece) => sum + piece.estimatedTokens, 0),
       problems: problems.length,
+      pins: pinsReport.list.length,
+      pinProblems: pinsReport.problems.length,
     },
     tokenEstimate: TOKEN_ESTIMATE,
+    pins: pinsReport,
   };
   return { pieces, report };
 }
 
-/** One wire: appends its pieces to `pieces` and returns its report. */
-async function assembleWire(store: Store, wire: Wire, pieces: Piece[]): Promise<WireReport> {
+/** One wire: appends its pieces to `pieces` and returns its report (pins come after, in assembleWire). */
+async function deliverWire(store: Store, wire: Wire, pieces: Piece[]): Promise<WireReport> {
   const report: WireReport = {
     wireId: wire.id, position: wire.position, source: { found: false, id: wire.from },
     delivers: structuredClone(wire.delivers), pieces: [], problems: [],
@@ -82,12 +96,10 @@ async function assembleWire(store: Store, wire: Wire, pieces: Piece[]): Promise<
       problem("empty-file", path, `The file "${path}" of "${label}" is empty; nothing is sent for it.`);
       return;
     }
-    const cachePin = pinFor(wire, path);
     const piece: Piece = { text, source: { id: source.id, label } };
-    if (cachePin) piece.cachePin = cachePin;
     const characters = countCharacters(text);
     report.pieces.push({
-      index: pieces.length, path, lines, characters, estimatedTokens: Math.ceil(characters / 4), cachePin: cachePin ?? null,
+      index: pieces.length, path, lines, characters, estimatedTokens: Math.ceil(characters / 4), cachePin: null,
     });
     pieces.push(piece);
   };
@@ -137,11 +149,33 @@ async function assembleWire(store: Store, wire: Wire, pieces: Piece[]): Promise<
 }
 
 /**
- * The cache pin for a piece. This is the one place where a pin setting will be applied when pins get
- * their own job (from the wire, the module or the agent); until then no piece carries a pin.
+ * Runs pinFor on a wire's report once it delivered all it could, then puts the pin on its piece and its report line.
+ * A pinned wire that delivered nothing is a problem: the pin caches nothing.
  */
-function pinFor(_wire: Wire, _path: string): CachePin | undefined {
-  return undefined;
+async function assembleWire(store: Store, wire: Wire, pieces: Piece[]): Promise<WireReport> {
+  const report = await deliverWire(store, wire, pieces);
+  const placed = pinFor(wire, report.pieces);
+  if (placed) {
+    placed.line.cachePin = placed.pin;
+    const piece = pieces[placed.line.index];
+    if (piece) piece.cachePin = placed.pin;
+  } else if (wire.pin) {
+    const label = report.source.found ? `"${report.source.label}"` : "its module";
+    report.problems.push({
+      wireId: wire.id, code: "pin-caches-nothing", path: null,
+      message: `This wire's ${pinWords(wire.pin)} pin caches nothing: the wire delivers no text from ${label}, so there is nothing for the pin to go on.`,
+    });
+  }
+  return report;
+}
+
+/**
+ * The one place where cache pins are set on pieces: a wire's pin (placed by the user) goes on the last piece the
+ * wire delivers, so it caches everything up to the end of that wire. No pin is ever made up here.
+ */
+function pinFor(wire: Wire, delivered: PieceReport[]): { line: PieceReport; pin: CachePin } | undefined {
+  const last = delivered.at(-1);
+  return wire.pin && last ? { line: last, pin: wire.pin } : undefined;
 }
 
 /** Characters as a person counts them: Unicode code points, not UTF-16 units. */

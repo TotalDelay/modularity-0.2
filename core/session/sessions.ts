@@ -22,6 +22,8 @@ import { isPng } from "./png.ts";
 import { DEFAULT_TOOL_GRACE_MS } from "./tools.ts";
 import { defaultRetryDelay } from "./trouble.ts";
 import { repair, runTurn, takeQueue } from "./turn.ts";
+import { openWarmth } from "../cache/warmth.ts";
+import type { Warmth } from "../cache/warmth.ts";
 import type { TurnDeps } from "./turn.ts";
 import type {
   CallRecord, CallView, ImageInput, Publish, SenderKind, SessionList, SessionSummary, SessionView, ToolSource,
@@ -39,6 +41,8 @@ export type SessionsOptions = {
   toolGraceMs?: number;
   /** How long after a usage-limit reset a session that wished so carries on by itself. Default 30 s. */
   resetMarginMs?: number;
+  /** The cache warmth to keep; default the data folder's own (<data>/cache-warmth.json). */
+  warmth?: Warmth;
 };
 
 /** The default wait after a usage-limit reset before carrying on by itself. */
@@ -90,15 +94,18 @@ export type Sessions = {
   whenIdle(id: string): Promise<void>;
   /** Ends every turn without changing its state (they carry on at the next recover) and waits for the files. */
   close(): Promise<void>;
+  /** The cache warmth of the agents' pins, updated after every call. */
+  warmth: Warmth;
 };
 
 export function openSessions(options: SessionsOptions): Sessions {
   const dataDir = options.store.dataDir;
   const changes = makeChanges(options.publish);
+  const warmth = options.warmth ?? openWarmth(dataDir);
   const deps: TurnDeps = {
     store: options.store, providers: options.providers, tools: options.tools ?? [], changes,
     retryDelay: options.retryDelay ?? defaultRetryDelay, toolGraceMs: options.toolGraceMs ?? DEFAULT_TOOL_GRACE_MS,
-    resetMarginMs: options.resetMarginMs ?? DEFAULT_RESET_MARGIN_MS,
+    resetMarginMs: options.resetMarginMs ?? DEFAULT_RESET_MARGIN_MS, warmth,
   };
   const loaded = new Map<string, Promise<LiveSession>>();
   /** The sessions whose loading has finished, for the few calls that cannot wait (cancelTool). */
@@ -245,6 +252,7 @@ export function openSessions(options: SessionsOptions): Sessions {
   }
 
   return {
+    warmth,
     async createSession(input) {
       if (closing) throw new Error("The sessions are closed.");
       await options.store.loadEnvironment(input.environmentId);
