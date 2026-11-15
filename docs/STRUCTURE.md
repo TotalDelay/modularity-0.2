@@ -49,6 +49,9 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 - `providers/claude/claude.ts`: `createClaudeProvider({ signIn, fetch?, baseUrl?, modelListFile? })` with a sign-in piece from
   `signin-official/official.ts` (`createOfficialSignIn({ dataFolder, env })`: key in `<data>/secrets/claude-api-key.json`
   or `ANTHROPIC_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ loginFile })`: Claude Code's login).
+  When its token has under 2 min left it runs `claude -p . --model sonnet` once (spawned, shared by all waiting calls) with
+  HOME = the login file's grandparent (`claudeHomeFor`: the path must end in `.claude/.credentials.json`, else an error says so)
+  and TERM=dumb, so Claude Code refreshes that very file; the sign-in never writes the file itself.
 - `providers/gemini/gemini.ts`: `createGeminiProvider({ signIn })` with a route from `signin-official/official.ts` (`createOfficialSignIn({ dataFolder })`, key in `<data>/secrets/gemini-api-key.json` or `GEMINI_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ dataFolder })`, login via `login.ts` `startLogin`); `translate.ts` and `stream.ts` are shared by both routes, `route.ts` is what a route provides.
 
 ### What every provider shares (job types-gaps)
