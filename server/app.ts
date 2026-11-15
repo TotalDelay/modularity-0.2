@@ -110,6 +110,8 @@ export async function startApp(options: AppOptions): Promise<App> {
     ...(options.retryDelay ? { retryDelay: options.retryDelay } : {}),
   });
 
+  for (const problem of await sessions.warmth.load()) log(`cache warmth: ${problem}`);
+
   const router = createRouter({ log, statusOf: storageErrorStatus });
   const files = createStaticFiles(options.uiDir ?? path.join(REPO_ROOT, "ui"));
   const storage = { store, publish: events.publish };
@@ -122,7 +124,7 @@ export async function startApp(options: AppOptions): Promise<App> {
   registerModuleRoutes(router, storage);
   registerModuleFileRoutes(router, storage);
   registerWireRoutes(router, storage);
-  registerAssemblyRoutes(router, storage);
+  registerAssemblyRoutes(router, { store, providers: providers.registry, warmth: sessions.warmth });
   registerLayoutRoutes(router, storage);
 
   let port = options.port;

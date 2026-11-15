@@ -3,8 +3,12 @@
 // provider events, yielded as they are, and waits, which pause the stream (and notice an abort).
 // If an answer has no done or error event at its end, done is added: "toolUse" when the answer
 // made a tool call, otherwise "end".
+// Cache pins: without cacheRules it takes none (like Gemini). With cacheRules it takes them. A scripted usage step is
+// sent as written, so a test can say exactly "read" or "not read"; with a cache (cache.ts) an answer without a usage
+// step gets one from that pretend cache (output: its text / 4), so a pin is seen written, then read.
 
-import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
+import type { CacheRules, ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.ts";
+import type { FakeCache } from "./cache.ts";
 
 /** A pause of ms milliseconds inside a scripted answer. */
 export type FakeWait = { type: "wait"; ms: number };
@@ -13,7 +17,13 @@ export type FakeWait = { type: "wait"; ms: number };
 export type FakeStep = ProviderEvent | FakeWait;
 
 /** Settings for a fake provider; answers are used one per send(), in order. */
-export type FakeOptions = { id?: string; label?: string; models?: ModelInfo[]; answers: FakeStep[][] };
+export type FakeOptions = {
+  id?: string; label?: string; models?: ModelInfo[]; answers: FakeStep[][];
+  /** The pin rules it reports for every model; without them it takes no pins. */
+  cacheRules?: CacheRules;
+  /** A pretend cache that works out the cache usage of every answer. */
+  cache?: FakeCache;
+};
 
 /** The fake provider: a normal provider plus the requests it has received, oldest first. */
 export type FakeProvider = Provider & { requests: ProviderRequest[]; answersLeft(): number };
@@ -54,6 +64,15 @@ function wait(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+/** An answer without a usage step gets one worked out by the pretend cache, before its end. */
+function withCacheUsage(answer: FakeStep[], cache: FakeCache, request: ProviderRequest): FakeStep[] {
+  if (answer.some((step) => step.type === "usage")) return answer;
+  const text = answer.reduce((sum, step) => sum + (step.type === "text" ? step.text.length : 0), 0);
+  const usage = cache.usageOf(request, Math.ceil(text / 4));
+  const end = answer.at(-1);
+  return end && isEnd(end) ? [...answer.slice(0, -1), usage, end] : [...answer, usage];
+}
+
 async function* play(answer: FakeStep[] | undefined, number: number, signal: AbortSignal): AsyncGenerator<ProviderEvent> {
   if (answer === undefined) {
     yield { type: "error", message: `fake provider: the script has no answer for request ${number}`, retryable: false };
@@ -89,7 +108,8 @@ export function createFakeProvider(options: FakeOptions): FakeProvider {
   const answers = structuredClone(options.answers);
   const models = structuredClone(options.models ?? [fakeModel]);
   const requests: ProviderRequest[] = [];
-  return {
+  const rules = options.cacheRules ? { ...options.cacheRules } : undefined;
+  const provider: FakeProvider = {
     id: options.id ?? "fake",
     label: options.label ?? "Fake",
     requests,
@@ -98,7 +118,11 @@ export function createFakeProvider(options: FakeOptions): FakeProvider {
     send(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent> {
       // Recorded at once, as a copy, so later changes by the caller do not alter the record.
       requests.push(structuredClone(request));
-      return play(answers.shift(), requests.length, signal);
+      const answer = answers.shift();
+      const cache = options.cache;
+      return play(answer && cache ? withCacheUsage(answer, cache, request) : answer, requests.length, signal);
     },
   };
+  if (rules) provider.cacheRules = () => ({ ...rules });
+  return provider;
 }

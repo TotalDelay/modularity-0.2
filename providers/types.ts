@@ -131,12 +131,34 @@ export type ProviderEvent = TextEvent | ThinkingEvent | ToolCallEvent | UsageEve
  */
 export type ImageLimits = { maxSide: number; maxBytes: number };
 
+/**
+ * How a provider takes cache pins for one model, so core can check pins before a call and say what is wrong in
+ * plain words (a provider without cacheRules takes no pins: core sends none and says so).
+ */
+export type CacheRules = {
+  /** The most pins one request may carry (pieces and messages together). */
+  most: number;
+  /** True when a longer pin may not come after a shorter one (1h pins before 5m pins). */
+  longerFirst: boolean;
+  /** The fewest tokens before a pin (everything up to and including it) for the provider to cache it. */
+  minimumTokens: number;
+  /** False when minimumTokens is a careful guess (the model's own minimum is not known for sure). */
+  minimumKnown: boolean;
+};
+
 /** A connection to one model maker. */
 export type Provider = {
   id: string;
   label: string;
   /** The picture limits; without them core uses the strictest it knows. */
   imageLimits?: ImageLimits;
+  /** The cache pin rules for a model; missing, or undefined for a model, when pins are not taken (and none are sent). */
+  cacheRules?(model: string): CacheRules | undefined;
+  /**
+   * Whose cache this is beyond the model: the sign-in route in use (say "official"), set by the app when it builds
+   * the provider. A cache written through one route is not read through another, so warmth is kept apart per scope.
+   */
+  cacheScope?: string;
   models(): Promise<ModelInfo[]>;
   send(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
 };

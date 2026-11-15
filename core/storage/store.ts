@@ -14,13 +14,14 @@ import type { EnvironmentEntry, ModuleEntry, StoreIndex } from "./id-index.ts";
 import { deleteFile, fileExists, listFiles, readTextFile, writeTextFile } from "./module-files.ts";
 import {
   ENVIRONMENTS_FOLDER, FILES_FOLDER, MODULES_FOLDER,
-  checkDescription, checkKind, checkName, checkSettings, checkDelivery,
+  checkDescription, checkKind, checkName, checkPin, checkSettings, checkDelivery,
   readEnvironmentJson, readModuleJson, readWiresJson, writeEnvironmentJson, writeModuleJson, writeWiresJson,
 } from "./records.ts";
 import type { ModuleJson } from "./records.ts";
+import type { CachePin } from "../../providers/types.ts";
 import { insertWire, moveWireInList, normalizePositions, removeWireFromList, reorderList, wiresTo } from "./wire-order.ts";
 import type {
-  AgentSettings, ContextSettings, EnvironmentRecord, IndexProblem, ModuleFile, ModuleRecord, ModuleSummary,
+  AgentModuleSettings, ContextSettings, EnvironmentRecord, IndexProblem, ModuleFile, ModuleRecord, ModuleSummary,
   NewModule, NewWire, Wire,
 } from "./types.ts";
 
@@ -43,7 +44,7 @@ export type Store = {
   listModules(environmentId: string): Promise<ModuleSummary[]>;
   loadModule(id: string): Promise<ModuleRecord>;
   renameModule(id: string, label: string): Promise<ModuleRecord>;
-  setModuleSettings(id: string, settings: AgentSettings | ContextSettings): Promise<ModuleRecord>;
+  setModuleSettings(id: string, settings: AgentModuleSettings | ContextSettings): Promise<ModuleRecord>;
   deleteModule(id: string): Promise<void>;
 
   listModuleFiles(moduleId: string): Promise<ModuleFile[]>;
@@ -54,6 +55,8 @@ export type Store = {
   addWire(environmentId: string, input: NewWire): Promise<Wire>;
   removeWire(wireId: string): Promise<void>;
   moveWire(wireId: string, position: number): Promise<Wire[]>;
+  /** Puts a cache pin on a wire ("5m" or "1h"), or takes it off (null). */
+  setWirePin(wireId: string, pin: CachePin | null): Promise<Wire>;
   reorderWires(environmentId: string, targetId: string, wireIds: string[]): Promise<Wire[]>;
   listWires(environmentId: string): Promise<Wire[]>;
   listWiresTo(environmentId: string, targetId: string): Promise<Wire[]>;
@@ -291,9 +294,17 @@ export async function openStore(dataDir: string): Promise<Store> {
 
     setModuleSettings: (id, settings) => serial(async () => {
       const { file, entry, path } = await findModule(id);
-      const changed: ModuleJson = file.kind === "agent"
-        ? { ...file, settings: checkSettings("agent", settings) }
-        : { ...file, settings: checkSettings("context", settings) };
+      let changed: ModuleJson;
+      if (file.kind === "agent") {
+        const checked = checkSettings("agent", settings);
+        // Settings sent without the conversation pin keep the one the agent has, so a page that only knows
+        // provider, model and effort never drops it.
+        const kept = file.settings.conversationPin;
+        if (checked.conversationPin === undefined && kept !== undefined) checked.conversationPin = kept;
+        changed = { ...file, settings: checked };
+      } else {
+        changed = { ...file, settings: checkSettings("context", settings) };
+      }
       await writeModuleJson(path, changed);
       return moduleRecord(changed, entry.environmentId, entry.folder);
     }),
@@ -351,7 +362,9 @@ export async function openStore(dataDir: string): Promise<Store> {
         JSON.stringify(wire.delivers) === JSON.stringify(delivers));
       if (twin) throw new StorageError("conflict", "The same wire already exists.");
       const id = freshId("wire");
-      const updated = insertWire(wires, { id, from: input.from, to: input.to, delivers }, input.position);
+      const fresh: Omit<Wire, "position"> = { id, from: input.from, to: input.to, delivers };
+      if (input.pin !== undefined) fresh.pin = checkPin(input.pin);
+      const updated = insertWire(wires, fresh, input.position);
       await writeWiresJson(environment.path, updated);
       index.wires.set(id, { id, environmentId });
       const added = updated.find((wire) => wire.id === id);
@@ -371,6 +384,20 @@ export async function openStore(dataDir: string): Promise<Store> {
       await writeWiresJson(environment.path, updated);
       const target = updated.find((wire) => wire.id === wireId)?.to ?? "";
       return wiresTo(updated, target);
+    }),
+
+    setWirePin: (wireId, pin) => serial(async () => {
+      const { environment, wires } = await findWire(wireId);
+      const checked = pin === null ? null : checkPin(pin);
+      const updated = wires.map((wire) => {
+        if (wire.id !== wireId) return wire;
+        const { pin: _old, ...rest } = wire;
+        return checked === null ? rest : { ...rest, pin: checked };
+      });
+      await writeWiresJson(environment.path, updated);
+      const changed = updated.find((wire) => wire.id === wireId);
+      if (!changed) throw new Error("setWirePin: the wire went missing from the list.");
+      return changed;
     }),
 
     reorderWires: (environmentId, targetId, wireIds) => serial(async () => {

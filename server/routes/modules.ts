@@ -1,8 +1,8 @@
-// Modules: create one in an environment, load, rename, set settings, delete.
+// Modules: create one in an environment, load, rename, set settings, set an agent's conversation pin, delete.
 // Every change publishes module.changed; a deleted module also names the wires that went with it.
 import type { Router } from "../router.ts";
-import { withStatus } from "../router.ts";
-import type { AgentSettings, ContextSettings, NewModule } from "../../core/storage/types.ts";
+import { HttpError, withStatus } from "../router.ts";
+import type { AgentModuleSettings, ContextSettings, ConversationPin, NewModule } from "../../core/storage/types.ts";
 import { bodyObject } from "./storage-routes.ts";
 import type { StorageRouteDeps } from "./storage-routes.ts";
 
@@ -28,8 +28,19 @@ export function registerModuleRoutes(router: Router, { store, publish }: Storage
   });
 
   router.add("PUT", "/modules/:id/settings", async ({ params, body }) => {
-    const settings = bodyObject(body).settings as AgentSettings | ContextSettings;
+    const settings = bodyObject(body).settings as AgentModuleSettings | ContextSettings;
     const module = await store.setModuleSettings(params.id!, settings);
+    publish({ type: "module.changed", environment: module.environmentId, module: module.id });
+    return { module };
+  });
+
+  // The agent's conversation pin: "off", "5m" or "1h" (put on the last message of every call).
+  router.add("PUT", "/modules/:id/conversation-pin", async ({ params, body }) => {
+    const input = bodyObject(body);
+    if (!("conversationPin" in input)) throw new HttpError(400, 'The body needs "conversationPin": "off", "5m" or "1h"');
+    const current = await store.loadModule(params.id!);
+    if (current.kind !== "agent") throw new HttpError(400, `"${current.label}" is a context module; only an agent has a conversation pin.`);
+    const module = await store.setModuleSettings(current.id, { ...current.settings, conversationPin: input.conversationPin as ConversationPin });
     publish({ type: "module.changed", environment: module.environmentId, module: module.id });
     return { module };
   });

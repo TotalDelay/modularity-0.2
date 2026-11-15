@@ -145,7 +145,14 @@ export function createProviderSetup(options: ProviderSetupOptions): ProviderSetu
     get: (id) => current.get(id),
   };
 
+  // Every built provider is told its sign-in route, so cache warmth is kept apart per route (see Provider.cacheScope).
   async function build(id: RealId, choice: Settings["providers"]): Promise<{ provider: Provider | null; problem: string | null }> {
+    const made = await buildPlain(id, choice);
+    if (made.provider) made.provider.cacheScope = choice[id].signIn;
+    return made;
+  }
+
+  async function buildPlain(id: RealId, choice: Settings["providers"]): Promise<{ provider: Provider | null; problem: string | null }> {
     const fetch = options.fetch;
     if (id === "claude") {
       const { signIn, loginFile } = choice.claude;

@@ -5,8 +5,17 @@
 // Temporary trouble is waited out (2, 4, 8 … 30 s) until it works or the user stops; the usage-window limit is not
 // tried again: the turn ends in state "waiting_reset" with the reset time (sessions.ts carries on later); a refusal
 // or any other error ends the turn in state "error" with the words as they came.
+// Cache pins: the wire pins come with the pieces, the agent's conversation pin goes on the last message; both only
+// when the provider takes pins (otherwise none are sent). A pin problem that would make the provider refuse (more
+// pins than it takes, wrong order) refuses the call before it goes out, with the same words the assembly report
+// shows. After every call the pins sent and the usage update the cache warmth (core/cache/warmth.ts).
 
 import { assembleContext } from "../assembly/assemble.ts";
+import { NO_PIECES, pieceFingerprints, pinContextOf, refusalOf } from "../assembly/pins.ts";
+import type { PinContext } from "../assembly/pins.ts";
+import { requestChain } from "../cache/fingerprint.ts";
+import type { SentPin } from "../cache/types.ts";
+import type { Warmth } from "../cache/warmth.ts";
 import type { Store } from "../storage/store.ts";
 import { messageOf } from "../storage/format-file.ts";
 import { insideFolder, writeCall, writePiece } from "./files.ts";
@@ -20,8 +29,8 @@ import { runToolCalls } from "./tools.ts";
 import { thrownTrouble, waitingText } from "./trouble.ts";
 import type { ContextAssembly } from "../assembly/types.ts";
 import type { ProviderRegistry } from "../../providers/registry.ts";
-import type { MessagePart, Provider, ProviderRequest, ToolDefinition } from "../../providers/types.ts";
-import type { AgentSettings } from "../storage/types.ts";
+import type { MessagePart, Piece, Provider, ProviderRequest, ToolDefinition } from "../../providers/types.ts";
+import type { AgentModuleSettings } from "../storage/types.ts";
 import type { CallOutcome, CallRecord, CallUsage, LimitWait, MessageMeta, SessionState, Tool, ToolSource } from "./types.ts";
 
 export type TurnDeps = {
@@ -33,6 +42,8 @@ export type TurnDeps = {
   toolGraceMs: number;
   /** How long after a usage-limit reset a session that wished so carries on by itself. */
   resetMarginMs: number;
+  /** The cache warmth of the data folder, updated after every call. */
+  warmth: Warmth;
 };
 
 /** The wait for a usage-limit reset when the provider names no time. */
@@ -63,6 +74,8 @@ async function loop(live: LiveSession, deps: TurnDeps): Promise<void> {
     const prepared = await prepareCall(live, deps);
     if (cutReason(live) === "shutdown") return;
     if (cutReason(live) === "stop") return finishStopped(live, changes);
+    const refusal = refusalOf(prepared.assembly.report.pins);
+    if (refusal !== null) return fail(live, changes, refusal);
     const limits = limitsOf(prepared.provider);
     try {
       await fitPictures(live, changes, limits, prepared.provider.label);
@@ -116,7 +129,7 @@ async function loop(live: LiveSession, deps: TurnDeps): Promise<void> {
   }
 }
 
-type Prepared = { provider: Provider; settings: AgentSettings; assembly: ContextAssembly; tools: Tool[] };
+type Prepared = { provider: Provider; settings: AgentModuleSettings; pins: PinContext; assembly: ContextAssembly; tools: Tool[] };
 
 /** Everything read fresh for one call: the agent's settings, its provider, the context and the tools. */
 async function prepareCall(live: LiveSession, deps: TurnDeps): Promise<Prepared> {
@@ -127,10 +140,11 @@ async function prepareCall(live: LiveSession, deps: TurnDeps): Promise<Prepared>
   if (!provider) {
     throw new Error(`The agent "${agent.label}" asks for the provider "${agent.settings.provider}", which this app does not know.`);
   }
-  const assembly = await assembleContext(deps.store, environmentId, agentModuleId);
+  const pins = pinContextOf(agent.settings, provider);
+  const assembly = await assembleContext(deps.store, environmentId, agentModuleId, pins);
   const source = deps.tools;
   const tools = Array.isArray(source) ? source : await source({ sessionId: id, environmentId, agentModuleId });
-  return { provider, settings: agent.settings, assembly, tools: [...tools] };
+  return { provider, settings: agent.settings, pins, assembly, tools: [...tools] };
 }
 
 /** One model call: stores its record, streams the answer and publishes it live. The answer is not stored here. */
@@ -138,7 +152,7 @@ async function callModel(
   live: LiveSession, deps: TurnDeps, prepared: Prepared,
 ): Promise<{ outcome: CallOutcome; parts: MessagePart[]; number: number }> {
   const { changes } = deps;
-  const { provider, settings, assembly, tools } = prepared;
+  const { provider, settings, assembly, tools, pins: pinContext } = prepared;
   live.record.calls += 1;
   const number = live.record.calls;
   changes.saved(live);
@@ -147,18 +161,27 @@ async function callModel(
   const definitions: ToolDefinition[] = tools.map((tool) => ({
     name: tool.name, description: tool.description, inputSchema: structuredClone(tool.inputSchema),
   }));
+  // Pins go out only to a provider that takes them; the conversation pin goes on the last message.
+  const takesPins = pinContext.rules !== undefined;
+  const conversationPin = takesPins && pinContext.conversationPin !== "off" ? pinContext.conversationPin : undefined;
   const request: ProviderRequest = {
     model: settings.model,
     effort: settings.effort,
-    pieces: structuredClone(assembly.pieces),
+    pieces: assembly.pieces.map((piece): Piece => {
+      const copy = structuredClone(piece);
+      if (!takesPins) delete copy.cachePin;
+      return copy;
+    }),
     messages: withImagePaths(live.messages, (path) => insideFolder(live.folder, path)),
     tools: definitions,
   };
+  const lastMessage = request.messages.at(-1);
+  if (conversationPin && lastMessage) lastMessage.cachePin = conversationPin;
   // Set up the cancel at once, so stop or send-now during the writes below already reaches this call.
   const control = new AbortController();
   live.callAbort = control;
   const pieces = [];
-  for (const piece of assembly.pieces) {
+  for (const piece of request.pieces) {
     const stored: CallRecord["pieces"][number] = { sha256: await writePiece(live.folder, piece.text), source: { ...piece.source } };
     if (piece.cachePin) stored.cachePin = piece.cachePin;
     pieces.push(stored);
@@ -167,7 +190,7 @@ async function callModel(
     number, startedAt: Date.now(), endedAt: null, environmentId: live.record.environmentId,
     agentModuleId: live.record.agentModuleId, provider: provider.id, model: settings.model, effort: settings.effort,
     pieces, routePieces: [], tools: definitions, messages: { count: live.messages.length, lastParts: last?.content.length ?? 0 },
-    assembly: assembly.report, outcome: null, usage: null, estimatedOutput: 0,
+    assembly: assembly.report, cacheScope: provider.cacheScope ?? null, pins: [], outcome: null, usage: null, estimatedOutput: 0,
   };
   await writeCall(live.folder, record);
   publishFor(changes, live, {
@@ -220,12 +243,55 @@ async function callModel(
   record.outcome = outcome;
   record.usage = usage;
   record.estimatedOutput = gather.estimate();
+  record.pins = await sentPins(live, deps.warmth, record, request, prepared);
   await writeCall(live.folder, record);
   publishFor(changes, live, {
     type: "call.ended", index, call: number, outcome, usage, estimatedOutput: record.estimatedOutput,
     ms: record.endedAt - record.startedAt,
   });
+  const warmth = await deps.warmth.record(live.record.id, record);
+  if (warmth.changed.length > 0 || warmth.problem !== null) {
+    publishFor(changes, live, {
+      type: "warmth.changed", environment: record.environmentId, agent: record.agentModuleId, entries: warmth.changed, problem: warmth.problem,
+    });
+  }
   return { outcome, parts: gather.parts(), number };
+}
+
+/**
+ * The pins a call sent, with fingerprints of everything the provider saw before each (route text, tools, pieces,
+ * and for the conversation pin the messages). The conversation pin also says which earlier call of this session,
+ * on this model, it carries on from (its whole conversation is still the start of this one).
+ */
+async function sentPins(live: LiveSession, warmth: Warmth, record: CallRecord, request: ProviderRequest, prepared: Prepared): Promise<SentPin[]> {
+  const chain = requestChain(record.routePieces.map((piece) => piece.text), request.tools, request.pieces, request.messages);
+  const textOnly = pieceFingerprints(request.pieces);
+  const sent: SentPin[] = [];
+  for (const pin of prepared.assembly.report.pins.list) {
+    if (pin.kind !== "wire" || pin.afterPiece === null) continue;
+    const piece = request.pieces[pin.afterPiece];
+    if (!piece?.cachePin) continue;
+    sent.push({
+      kind: "wire", id: pin.wireId ?? "", pin: piece.cachePin, fingerprint: chain.pieces[pin.afterPiece] ?? chain.start,
+      piecesFingerprint: textOnly[pin.afterPiece] ?? NO_PIECES, messageCount: null, continues: null,
+    });
+  }
+  const last = request.messages.at(-1);
+  if (last?.cachePin) {
+    const before = await warmth.entry({
+      agent: record.agentModuleId, provider: record.provider, scope: record.cacheScope, model: record.model,
+      pin: "conversation", session: live.record.id,
+    });
+    const count = before?.messageCount ?? null;
+    const carriesOn = before !== undefined && count !== null && count >= 1 && count <= request.messages.length &&
+      chain.messages[count - 1] === before.fingerprint;
+    sent.push({
+      kind: "conversation", id: "conversation", pin: last.cachePin, fingerprint: chain.messages.at(-1) ?? chain.start,
+      piecesFingerprint: textOnly.at(-1) ?? NO_PIECES, messageCount: request.messages.length,
+      continues: carriesOn ? before.call.number : null,
+    });
+  }
+  return sent;
 }
 
 /** Waits before trying again, visibly; send-now and stop end the wait early. */

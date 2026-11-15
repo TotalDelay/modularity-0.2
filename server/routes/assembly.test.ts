@@ -28,7 +28,7 @@ test("assembly: the pieces and report of an agent, with problems and storage err
   assert.equal(report.wires.length, 2);
   assert.deepEqual(report.wires[0].pieces[0].lines, { from: 2, to: 3 });
   assert.deepEqual(report.problems.map((p: { code: string }) => p.code), ["lines-beyond-end"]);
-  assert.deepEqual(report.totals, { wires: 2, pieces: 2, characters: 20, estimatedTokens: 6, problems: 1 });
+  assert.deepEqual(report.totals, { wires: 2, pieces: 2, characters: 20, estimatedTokens: 6, problems: 1, pins: 1, pinProblems: 1 });
 
   const missingEnvironment = await call(app.url, "GET", `/environments/env_000000000000/assembly/${agent.id}`);
   assert.equal(missingEnvironment.status, 404);

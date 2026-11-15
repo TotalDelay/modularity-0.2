@@ -8,7 +8,7 @@ import { openStore } from "../storage/store.ts";
 import type { Store } from "../storage/store.ts";
 import { createProviderRegistry } from "../../providers/registry.ts";
 import { createFakeProvider } from "../../providers/fake/fake.ts";
-import type { FakeProvider, FakeStep } from "../../providers/fake/fake.ts";
+import type { FakeOptions, FakeProvider, FakeStep } from "../../providers/fake/fake.ts";
 import { openSessions } from "./sessions.ts";
 import type { Sessions, SessionsOptions } from "./sessions.ts";
 import type { SessionEvent } from "./types.ts";
@@ -75,7 +75,10 @@ export type Lab = {
   reopen(answers: FakeStep[][], more?: Partial<SessionsOptions>): Promise<Lab>;
 };
 
-export async function makeLab(t: TestContext, answers: FakeStep[][], more: Partial<SessionsOptions> = {}): Promise<Lab> {
+/** fakeOptions go to every fake provider the lab makes (say cacheRules, so it takes pins). */
+export async function makeLab(
+  t: TestContext, answers: FakeStep[][], more: Partial<SessionsOptions> = {}, fakeOptions: Partial<FakeOptions> = {},
+): Promise<Lab> {
   const dataDir = await tempFolder(t);
   const store = await openStore(dataDir);
   const env = await store.createEnvironment({ name: "Lab" });
@@ -88,7 +91,7 @@ export async function makeLab(t: TestContext, answers: FakeStep[][], more: Parti
   await store.addWire(env.id, { from: first.id, to: agent.id, delivers: { kind: "whole" }, position: 0 });
   const base = { dataDir, store, environmentId: env.id, agentId: agent.id, first, second };
   const open = (scripted: FakeStep[][], options: Partial<SessionsOptions>): Lab => {
-    const fake = createFakeProvider({ answers: scripted });
+    const fake = createFakeProvider({ ...fakeOptions, answers: scripted });
     const providers = createProviderRegistry();
     providers.register(fake);
     const events = eventLog();

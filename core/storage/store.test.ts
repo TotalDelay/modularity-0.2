@@ -153,10 +153,10 @@ test("a module or environment file with a newer format is refused, others still 
   assert.match(reopened.problems()[0]?.message ?? "", /newer version/);
 
   const wiresFile = join(data, "environments", "lab", "wires.json");
-  await writeFile(wiresFile, JSON.stringify({ format: 2, wires: [] }));
+  await writeFile(wiresFile, JSON.stringify({ format: 3, wires: [] }));
   await assert.rejects(reopened.listWires(env.id), code("too-new"));
   await assert.rejects(reopened.addWire(env.id, { from: fine.id, to: future.id, delivers: { kind: "whole" } }));
-  assert.equal(await readFile(wiresFile, "utf8"), JSON.stringify({ format: 2, wires: [] }));
+  assert.equal(await readFile(wiresFile, "utf8"), JSON.stringify({ format: 3, wires: [] }));
 });
 
 test("changes made at the same moment do not lose each other", async (t) => {

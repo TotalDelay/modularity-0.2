@@ -6,7 +6,8 @@ import { StorageError } from "./errors.ts";
 import { isId } from "./ids.ts";
 import { checkFilePath } from "./file-paths.ts";
 import { readFormatFile, writeFormatFile } from "./format-file.ts";
-import type { AgentSettings, ContextSettings, Delivery, ModuleKind, Wire } from "./types.ts";
+import type { AgentModuleSettings, ContextSettings, ConversationPin, Delivery, ModuleKind, Wire } from "./types.ts";
+import type { CachePin } from "../../providers/types.ts";
 
 export const ENVIRONMENTS_FOLDER = "environments";
 export const ENVIRONMENT_FILE = "environment.json";
@@ -15,10 +16,14 @@ export const MODULES_FOLDER = "modules";
 export const MODULE_FILE = "module.json";
 export const FILES_FOLDER = "files";
 
-/** The newest format of each file this code reads and writes. */
+/**
+ * The newest format of each file this code reads and writes.
+ * Module format 2: an agent's settings may hold conversationPin. Wires format 2: a wire may hold a pin.
+ * A file is written with format 1 while it holds nothing of format 2, so older versions still read it.
+ */
 export const ENVIRONMENT_FORMAT = 1;
-export const MODULE_FORMAT = 1;
-export const WIRES_FORMAT = 1;
+export const MODULE_FORMAT = 2;
+export const WIRES_FORMAT = 2;
 
 const MAX_NAME = 200;
 const MAX_DESCRIPTION = 20_000;
@@ -45,27 +50,41 @@ export function checkKind(value: unknown): ModuleKind {
 }
 
 /** Settings of a module of this kind; anything not belonging to the kind is refused. */
-export function checkSettings(kind: "agent", value: unknown): AgentSettings;
+export function checkSettings(kind: "agent", value: unknown): AgentModuleSettings;
 export function checkSettings(kind: "context", value: unknown): ContextSettings;
-export function checkSettings(kind: ModuleKind, value: unknown): AgentSettings | ContextSettings;
-export function checkSettings(kind: ModuleKind, value: unknown): AgentSettings | ContextSettings {
+export function checkSettings(kind: ModuleKind, value: unknown): AgentModuleSettings | ContextSettings;
+export function checkSettings(kind: ModuleKind, value: unknown): AgentModuleSettings | ContextSettings {
   const settings = plainObject(value, "Module settings");
   if (kind === "context") {
     const extra = Object.keys(settings);
     if (extra.length > 0) throw invalid(`A context module has no settings; its files are its content (got ${extra.join(", ")}).`);
     return {};
   }
-  const allowed = ["provider", "model", "effort"];
+  const allowed = ["provider", "model", "effort", "conversationPin"];
   for (const key of Object.keys(settings)) {
     if (!allowed.includes(key)) {
-      throw invalid(`An agent module holds only provider, model and effort; "${key}" is not allowed. Text for the agent belongs in a context module.`);
+      throw invalid(`An agent module holds only provider, model, effort and its conversation pin; "${key}" is not allowed. Text for the agent belongs in a context module.`);
     }
   }
   const { provider, model, effort } = settings;
   if (typeof provider !== "string" || typeof model !== "string" || typeof effort !== "string") {
     throw invalid("An agent module needs provider, model and effort, each as text.");
   }
-  return { provider, model, effort };
+  if (settings.conversationPin === undefined) return { provider, model, effort };
+  return { provider, model, effort, conversationPin: checkConversationPin(settings.conversationPin) };
+}
+
+/** A cache pin time: "5m" or "1h". */
+export function checkPin(value: unknown): CachePin {
+  if (value === "5m" || value === "1h") return value;
+  throw invalid(`A cache pin is "5m" or "1h", not ${JSON.stringify(value)}.`);
+}
+
+/** The conversation pin of an agent: "off", "5m" or "1h". */
+export function checkConversationPin(value: unknown): ConversationPin {
+  if (value === "off") return value;
+  if (value === "5m" || value === "1h") return value;
+  throw invalid(`The conversation pin is "off", "5m" or "1h", not ${JSON.stringify(value)}.`);
 }
 
 /** A delivery exactly as allowed: whole, files (named, at least one, no repeats) or lines (1-based, from <= to). */
@@ -116,7 +135,7 @@ export async function writeEnvironmentJson(folderPath: string, file: Environment
 // ---- module.json ----
 
 export type ModuleJson =
-  | { id: string; kind: "agent"; label: string; settings: AgentSettings }
+  | { id: string; kind: "agent"; label: string; settings: AgentModuleSettings }
   | { id: string; kind: "context"; label: string; settings: ContextSettings };
 
 export async function readModuleJson(folderPath: string): Promise<ModuleJson> {
@@ -132,7 +151,8 @@ export async function readModuleJson(folderPath: string): Promise<ModuleJson> {
 }
 
 export async function writeModuleJson(folderPath: string, file: ModuleJson): Promise<void> {
-  await writeFormatFile(join(folderPath, MODULE_FILE), MODULE_FORMAT, { ...file });
+  const format = file.kind === "agent" && file.settings.conversationPin !== undefined ? 2 : 1;
+  await writeFormatFile(join(folderPath, MODULE_FILE), format, { ...file });
 }
 
 // ---- wires.json ----
@@ -152,20 +172,25 @@ export async function readWiresJson(environmentPath: string): Promise<Wire[]> {
     const seen = new Set<string>();
     return data.wires.map((item: unknown, number: number) => {
       const wire = plainObject(item, `Wire ${number + 1}`);
-      const keys = Object.keys(wire).sort().join(",");
-      if (keys !== "delivers,from,id,position,to") throw invalid(`Wire ${number + 1} must have exactly id, from, to, delivers and position.`);
+      const keys = Object.keys(wire).filter((key) => key !== "pin").sort().join(",");
+      if (keys !== "delivers,from,id,position,to") {
+        throw invalid(`Wire ${number + 1} must have exactly id, from, to, delivers and position (and may have a pin).`);
+      }
       if (!isId(wire.id, "wire")) throw invalid(`Wire ${number + 1} has no valid wire id.`);
       if (seen.has(wire.id)) throw invalid(`The wire id ${wire.id} appears twice.`);
       seen.add(wire.id);
       if (!isId(wire.from, "module") || !isId(wire.to, "module")) throw invalid(`Wire ${wire.id} must join two module ids.`);
       if (!isWholeNumber(wire.position) || wire.position < 0) throw invalid(`Wire ${wire.id} has no valid position.`);
-      return { id: wire.id, from: wire.from, to: wire.to, delivers: checkDelivery(wire.delivers), position: wire.position };
+      const read: Wire = { id: wire.id, from: wire.from, to: wire.to, delivers: checkDelivery(wire.delivers), position: wire.position };
+      if (wire.pin !== undefined) read.pin = checkPin(wire.pin);
+      return read;
     });
   });
 }
 
 export async function writeWiresJson(environmentPath: string, wires: Wire[]): Promise<void> {
-  await writeFormatFile(join(environmentPath, WIRES_FILE), WIRES_FORMAT, { wires });
+  const format = wires.some((wire) => wire.pin !== undefined) ? 2 : 1;
+  await writeFormatFile(join(environmentPath, WIRES_FILE), format, { wires });
 }
 
 // ---- helpers ----

@@ -4,6 +4,7 @@ import type {
   CachePin, DoneReason, ImagePart, JsonObject, Message, PieceSource, RefusalDetails, TextPart, ToolDefinition, UsageLimit,
 } from "../../providers/types.ts";
 import type { AssemblyProblem, AssemblyReport, AssemblyTotals } from "../assembly/types.ts";
+import type { SentPin, WarmthEntry } from "../cache/types.ts";
 
 /**
  * idle: nothing runs. running: a turn is under way (also while it waits to try again). error: the last turn failed.
@@ -113,6 +114,14 @@ export type CallRecord = {
   messages: { count: number; lastParts: number };
   /** The assembly report of this call: wires, pieces, totals and problems. */
   assembly: AssemblyReport;
+  /** Whose cache it is beyond the model: the provider's sign-in route (Provider.cacheScope); null when it says none. */
+  cacheScope: string | null;
+  /**
+   * The cache pins this call sent, in order (wire pins on their pieces, then the conversation pin on the last
+   * message), with fingerprints of what came before each; empty when the provider takes no pins (none are sent).
+   * Cache warmth is rebuilt from these.
+   */
+  pins: SentPin[];
   outcome: CallOutcome | null;
   usage: CallUsage | null;
   /** characters / 4 of the text, thinking and tool input streamed in this call. */
@@ -183,7 +192,15 @@ export type SessionEvent =
     type: "turn.limit"; session: string; at: number; reason: string; until: number; untilFrom: LimitWait["untilFrom"];
     carryOnAt: number | null; text: string;
   }
-  | { type: "turn.carryOn"; session: string; at: number; why: "reset" | "user" };
+  | { type: "turn.carryOn"; session: string; at: number; why: "reset" | "user" }
+  /**
+   * A call changed the cache warmth of its agent's pins: entries are the new states (as stored: written, confirmed or
+   * not-used, with warmUntil); problem says when the warmth file could not be written. Reload the assembly report.
+   */
+  | {
+    type: "warmth.changed"; session: string; at: number; environment: string; agent: string; entries: WarmthEntry[];
+    problem: string | null;
+  };
 
 /** Where sessions publish their events (the server passes its live stream; tests collect them). */
 export type Publish = (event: SessionEvent) => void;
