@@ -57,12 +57,37 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 4. Test it with recorded streams beside the code; never call the real service or read real sign-ins.
 5. Register it where the app starts (with `registry.register(...)`) and add a line here.
 
+## Core storage (`core/storage/`)
+
+- `openStore(dataDir)` in `store.ts` gives one instance's data folder: environments, modules (with their
+  files) and wires. Plain files are the truth; the index (`id-index.ts`, id -> folder) is rebuilt from them
+  at start and by `reindex()`, and a lookup that misses re-reads the folder once, so folders renamed by hand
+  keep working. Changes run one at a time. Errors are `StorageError` (`errors.ts`) with a `code`
+  (not-found, invalid, conflict, too-new, unreadable) and a plain message.
+- On disk (`records.ts` has the names and format numbers, all format 1 for now):
+  ```
+  <data>/environments/<env-folder>/environment.json   { format, id "env_…", name, description }
+                                   wires.json         { format, wires: [{ id "wire_…", from, to, delivers, position }] }
+                                   modules/<module-folder>/module.json   { format, id "mod_…", kind, label, settings }
+                                                           files/…       the module's content
+  ```
+  Folder names are made from the name or label (`folder-names.ts`) and follow renames; ids never change.
+- Every JSON file starts with `"format"`; a newer number than the code knows is refused (`too-new`), never
+  read. Writes go to a hidden file beside the target and are renamed into place (`format-file.ts`).
+- Kinds: `agent` (settings are exactly provider, model, effort; no files) and `context` (no settings; its
+  files are its content). Paths inside `files/` are checked by `file-paths.ts` and may not escape, also not
+  through links.
+- A wire delivers `{ kind: "whole" }`, `{ kind: "files", files }` or `{ kind: "lines", file, from, to }`
+  (1-based, both ends included); `position` is its place (0 = first) among the wires into the same target in
+  that environment (`wire-order.ts`). Wires name modules by id only; for now both ends must be in the
+  environment the wire is drawn in (one check in `addWire`, the file format does not need it).
+
 ## Server, page shell and os doors (job server-shell)
 
 **Starting and stopping.** `./start [--data <folder>] [--port <n>] [--open]` in the repo root
 (defaults: port 4300, data folder `../data` beside the repo; `--port 0` picks a free port). It listens on
 127.0.0.1 only and answers only requests whose Host is `127.0.0.1:<port>` or `localhost:<port>`.
-SIGTERM or SIGINT stop it cleanly: live streams end, connections close, the running record goes.
+SIGTERM, SIGINT or SIGHUP stop it cleanly: live streams end, connections close, the running record goes.
 - `server/main.ts`: reads the arguments, calls `startApp`, prints `… is running at <url>`, handles the signals.
 - `server/instance.ts`: one app per data folder. `<data>/running.json` (`format: 1`) holds the pid and
   `processIdentity(pid)` (os door: boot id + start time). A start refuses only when that pid still has
@@ -80,8 +105,8 @@ but another method gets 405. Put a group of routes in `server/routes/<name>.ts` 
 `register<Name>Routes(router, deps)` and call it in `startApp`.
 
 **Live events.** `server/events.ts`; the app's one instance is `app.publish({ type: "thing.changed", ... })`
-(any JSON fields beside `type`). Pages read `GET /events` (server-sent events, `?type=a,b` to filter);
-a `{"type":"ping"}` goes out every 20 s. Events while no page listens are not kept. In the page:
+(any JSON fields beside `type`; `at`, the time in ms, is added when missing). Pages read `GET /events`
+(server-sent events; `?type=a,b` and `?session=<id>` filter); a `{"type":"ping"}` goes out every 20 s. Events while no page listens are not kept. In the page:
 `ui/live.ts` → `onLiveEvent(fn)`, `onLiveState(fn)` ("connecting" | "live" | "lost"); it reopens a dropped
 stream by itself and then tells listeners `{ type: "reconnected" }`: reload what you show.
 
@@ -101,7 +126,8 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   Live / Not connected sign in the bottom-right corner.
 
 **os doors.** `os/<thing>.ts` picks the system's version in `os/<system>/<thing>.ts`; same exported
-functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open) and
+functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open with the desktop's
+settings rebuilt by `os/linux/desktop-env.ts`, for anything opened on the screen) and
 `processIdentity(pid)` (`os/process.ts`, Linux: /proc). Tests of a door use a stand-in command first in PATH.
 
 **Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)` and `waitUntil`.

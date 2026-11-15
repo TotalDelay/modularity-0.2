@@ -5,9 +5,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 export type LiveEvent = { type: string; [key: string]: unknown };
 
 export type EventStream = {
-  // Sends an event to every open stream. Events published while no page is open are not kept.
+  // Sends an event to every open stream, with `at` (milliseconds since 1970) added when it has none.
+  // Events published while no page is open are not kept.
   publish(event: LiveEvent): void;
-  // Takes a GET /events request and keeps it open as a stream. `?type=a,b` limits it to those types.
+  // Takes a GET /events request and keeps it open as a stream. `?type=a,b` limits it to those
+  // types, `?session=<id>` to events whose `session` field is that id.
   open(request: IncomingMessage, response: ServerResponse, url: URL): void;
   clientCount(): number;
   // Ends every open stream (used when the app stops).
@@ -22,7 +24,7 @@ export type EventStreamOptions = {
   log?: (line: string) => void;
 };
 
-type Client = { response: ServerResponse; types: Set<string> | null };
+type Client = { response: ServerResponse; types: Set<string> | null; session: string | null };
 
 export function createEventStream(options: EventStreamOptions = {}): EventStream {
   const pingMs = options.pingMs ?? 20_000;
@@ -44,7 +46,8 @@ export function createEventStream(options: EventStreamOptions = {}): EventStream
 
   const ping = setInterval(() => {
     // The full stream gets a real event; a filtered one only a comment, so it keeps the connection warm.
-    for (const client of clients) write(client, client.types ? ": ping\n\n" : `data: {"type":"ping"}\n\n`);
+    const event = `data: {"type":"ping","at":${Date.now()}}\n\n`;
+    for (const client of clients) write(client, client.types || client.session ? ": ping\n\n" : event);
   }, pingMs);
   ping.unref();
 
@@ -53,9 +56,10 @@ export function createEventStream(options: EventStreamOptions = {}): EventStream
       throw new Error("A live event needs a type (a non-empty text)");
     }
     const id = nextId++;
-    const text = `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`;
+    const text = `id: ${id}\ndata: ${JSON.stringify({ ...event, at: event.at ?? Date.now() })}\n\n`;
     for (const client of clients) {
       if (client.types && !client.types.has(event.type)) continue;
+      if (client.session && event.session !== client.session) continue;
       write(client, text);
     }
   }
@@ -67,7 +71,11 @@ export function createEventStream(options: EventStreamOptions = {}): EventStream
       return;
     }
     const only = url.searchParams.get("type");
-    const client: Client = { response, types: only ? new Set(only.split(",").filter(Boolean)) : null };
+    const client: Client = {
+      response,
+      types: only ? new Set(only.split(",").filter(Boolean)) : null,
+      session: url.searchParams.get("session"),
+    };
     response.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store",

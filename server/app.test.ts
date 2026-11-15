@@ -70,8 +70,8 @@ test("health, the page and live events in one process; stop ends streams and rem
 
   const reader = await readEvents(`${app.url}/events`);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  app.publish({ type: "test.hello", n: 1 });
-  assert.deepEqual(await reader.next((e) => e.type !== "ping"), { type: "test.hello", n: 1 });
+  app.publish({ type: "test.hello", n: 1, at: 7 });
+  assert.deepEqual(await reader.next((e) => e.type !== "ping"), { type: "test.hello", n: 1, at: 7 });
 
   await app.stop();
   await reader.ended;
@@ -121,6 +121,15 @@ test("./start stops cleanly on SIGINT and starts again over a record left by a k
   t.after(() => { app.child.kill("SIGKILL"); });
   assert.match(app.output(), /Replacing a record left behind/);
   app.child.kill("SIGINT");
+  assert.equal(await app.exited, 0);
+  assert.equal(fs.existsSync(path.join(dataDir, RECORD_FILE)), false);
+});
+
+test("./start stops cleanly on SIGHUP", async (t) => {
+  const dataDir = tempData(t);
+  const app = await runStart(["--data", dataDir, "--port", "0"]);
+  t.after(() => { app.child.kill("SIGKILL"); });
+  app.child.kill("SIGHUP");
   assert.equal(await app.exited, 0);
   assert.equal(fs.existsSync(path.join(dataDir, RECORD_FILE)), false);
 });

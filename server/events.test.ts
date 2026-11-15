@@ -25,23 +25,30 @@ test("a published event reaches every open page, in order", async (t) => {
   t.after(() => { a.close(); b.close(); });
   await waitUntil(() => s.stream.clientCount() === 2, 3000, "two streams");
 
+  const before = Date.now();
   s.stream.publish({ type: "session.changed", id: "s1", text: "two\nlines" });
-  s.stream.publish({ type: "other", n: 2 });
+  s.stream.publish({ type: "other", n: 2, at: 5 });
   for (const reader of [a, b]) {
-    assert.deepEqual(await reader.next(), { type: "session.changed", id: "s1", text: "two\nlines" });
-    assert.deepEqual(await reader.next(), { type: "other", n: 2 });
+    const { at, ...first } = await reader.next();
+    assert.deepEqual(first, { type: "session.changed", id: "s1", text: "two\nlines" });
+    assert.ok(typeof at === "number" && at >= before && at <= Date.now(), "every event carries its time");
+    assert.deepEqual(await reader.next(), { type: "other", n: 2, at: 5 }, "a time given by the sender is kept");
   }
 });
 
-test("a stream can ask for some types only", async (t) => {
+test("a stream can ask for some types only, or one session only", async (t) => {
   const s = await serve();
   t.after(s.close);
   const only = await readEvents(`${s.base}/events?type=wanted,also`);
-  t.after(() => only.close());
-  await waitUntil(() => s.stream.clientCount() === 1);
-  s.stream.publish({ type: "unwanted" });
-  s.stream.publish({ type: "also", n: 1 });
-  assert.deepEqual(await only.next(), { type: "also", n: 1 });
+  const session = await readEvents(`${s.base}/events?session=s7`);
+  t.after(() => { only.close(); session.close(); });
+  await waitUntil(() => s.stream.clientCount() === 2);
+  s.stream.publish({ type: "unwanted", at: 1 });
+  s.stream.publish({ type: "also", n: 1, at: 1 });
+  s.stream.publish({ type: "message", session: "s8", at: 1 });
+  s.stream.publish({ type: "message", session: "s7", at: 1 });
+  assert.deepEqual(await only.next(), { type: "also", n: 1, at: 1 });
+  assert.deepEqual(await session.next(), { type: "message", session: "s7", at: 1 });
 });
 
 test("pings keep the full stream visibly alive", async (t) => {
@@ -49,7 +56,8 @@ test("pings keep the full stream visibly alive", async (t) => {
   t.after(s.close);
   const reader = await readEvents(`${s.base}/events`);
   t.after(() => reader.close());
-  assert.deepEqual(await reader.next((e) => e.type === "ping"), { type: "ping" });
+  const ping = await reader.next((e) => e.type === "ping");
+  assert.equal(typeof ping.at, "number");
 });
 
 test("a page that leaves is forgotten; close ends every stream", async (t) => {

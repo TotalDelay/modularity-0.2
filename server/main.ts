@@ -1,5 +1,5 @@
 // Starts the app: ./start [--data <folder>] [--port <n>] [--open]
-// Stops cleanly on SIGTERM and SIGINT (Ctrl+C).
+// Stops cleanly on SIGTERM, SIGINT (Ctrl+C) and SIGHUP (its terminal closed).
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { startApp, REPO_ROOT } from "./app.ts";
@@ -50,7 +50,7 @@ try {
 }
 console.log(`${APP_NAME} ${APP_VERSION} is running at ${app.url} (data folder ${app.dataDir})`);
 
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   process.once(signal, () => {
     console.log(`Stopping (${signal})`);
     const giveUp = setTimeout(() => fail("Did not stop within 5 seconds; leaving now"), 5000);
