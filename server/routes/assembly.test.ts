@@ -35,6 +35,10 @@ test("assembly: the pieces and report of an agent, with problems and storage err
   assert.match(missingEnvironment.body.error, /no environment/);
   const missingAgent = await call(app.url, "GET", `/environments/${environment.id}/assembly/mod_000000000000`);
   assert.equal(missingAgent.status, 404);
+  const other = (await call(app.url, "POST", "/environments", { name: "Other" })).body.environment;
+  const elsewhere = await call(app.url, "GET", `/environments/${other.id}/assembly/${agent.id}`);
+  assert.equal(elsewhere.status, 404);
+  assert.match(elsewhere.body.error, /not in the environment "Other"/);
   const notAnAgent = await call(app.url, "GET", `/environments/${environment.id}/assembly/${notes.id}`);
   assert.equal(notAnAgent.status, 400);
   assert.match(notAnAgent.body.error, /is a context module/);

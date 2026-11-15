@@ -2,6 +2,7 @@
 // layout of an environment, or move some modules. A move publishes layout.changed.
 import type { Router } from "../router.ts";
 import { HttpError } from "../router.ts";
+import { StorageError } from "../../core/storage/errors.ts";
 import { LAYOUT_VIEWS, readLayout, writeLayout } from "../../core/storage/layout.ts";
 import type { LayoutView } from "../../core/storage/layout.ts";
 import { bodyObject } from "./storage-routes.ts";
@@ -38,9 +39,18 @@ export function registerLayoutRoutes(router: Router, { store, publish }: Storage
     const view = viewOf(params.view!);
     const changes = bodyObject(body).positions;
     if (changes === undefined) throw new HttpError(400, 'The body needs "positions": { "<module id>": { "x": 0, "y": 0 } }');
-    const positions = await oneAtATime(async () => {
+    const write = async () => {
       const { environment, moduleIds } = await environmentAndModules(params.id!);
       return await writeLayout(store.dataDir, environment, view, moduleIds, changes);
+    };
+    const positions = await oneAtATime(async () => {
+      try {
+        return await write();
+      } catch (error) {
+        // The environment may have been renamed (its folder moved) between reading and writing: try once more.
+        if (error instanceof StorageError && error.code === "not-found") return await write();
+        throw error;
+      }
     });
     publish({ type: "layout.changed", environment: params.id!, view, modules: Object.keys(changes as object) });
     return { positions };

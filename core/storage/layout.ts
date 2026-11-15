@@ -6,7 +6,7 @@
 // - Writing merges: only the given modules move; ids that are no longer modules are dropped.
 
 import { join } from "node:path";
-import { StorageError } from "./errors.ts";
+import { StorageError, isMissing } from "./errors.ts";
 import { isId } from "./ids.ts";
 import { ENVIRONMENTS_FOLDER } from "./records.ts";
 import { readFormatFile, writeFormatFile } from "./format-file.ts";
@@ -76,7 +76,15 @@ export async function writeLayout(
     const place = moved[id] ?? stored[id];
     if (place) kept[id] = place;
   }
-  await writeFormatFile(layoutPath(dataDir, environment, view), LAYOUT_FORMAT, { positions: kept });
+  try {
+    await writeFormatFile(layoutPath(dataDir, environment, view), LAYOUT_FORMAT, { positions: kept });
+  } catch (error) {
+    // The environment's folder follows its name: a rename (or a delete) meanwhile leaves this path empty.
+    if (isMissing(error)) {
+      throw new StorageError("not-found", `The folder of environment "${environment.name}" is no longer at ${environment.folder}; it was renamed or deleted meanwhile.`, { cause: error });
+    }
+    throw error;
+  }
   return placeModules(kept, moduleIds);
 }
 
