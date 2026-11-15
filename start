@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Starts the app: ./start [--data <folder>] [--port <n>] [--open]   (stop with Ctrl+C or SIGTERM)
+exec node "$(cd "$(dirname "$0")" && pwd)/server/main.ts" "$@"
