@@ -204,3 +204,41 @@ Live events, one after each successful change (all carry `at`; then reload what 
   sent), empty-file (no piece: there is no text), no-files. Everything else is still assembled.
 - Pure reading, files read fresh on every call. Throws only when the agent itself is missing or is not an agent.
 - `pinFor()` in `assemble.ts` is the one place where cache pins will be set; for now no piece carries one.
+
+## Sessions and the turn (`core/session/`)
+
+- `openSessions({ store, providers, publish, tools?, retryDelay?, toolGraceMs? })` in `sessions.ts` gives
+  `createSession`, `listSessions(environmentId?)` (→ `{ sessions, problems }`), `loadSession` (→ `{ session, messages,
+  meta, draft }`), `renameSession`, `getDraft`/`setDraft`, `send(id, text, images?, { now?, from? })`, `sendNow`, `stop`,
+  `cancelTool`, `listCalls`, `loadCall` (with the piece texts), `sessionFile`, `recover`, `whenIdle`, `close`.
+  One per instance; it keeps loaded sessions in memory (memory first, then the file writes in order, `live.ts`).
+- A session belongs to one agent module of one environment. On disk (`files.ts`; format 1 everywhere, ids `ses_…`):
+  ```
+  <data>/sessions/<ses_id>/session.json    { format, id, environmentId, agentModuleId, title, titleFromUser, state, error, waiting, queue, createdAt, updatedAt, calls, images }
+                           messages.jsonl  one message per line, exactly as sent (picture paths relative to this folder)
+                           meta.jsonl      screen-only facts by message index { format, index, at, from, call? } / { format, index, at, change }
+                           draft.json      { format, text }
+                           calls/0001.json { format, number, provider, model, effort, pieces [{ sha256, source, cachePin? }], tools,
+                                             messages { count, lastParts }, assembly (the full report), outcome, usage, estimatedOutput, … }
+                           pieces/<sha256>.txt   every distinct piece text, stored once
+                           images/0001.png       the session's pictures (sent and from tools); messages point to them
+  ```
+  messages.jsonl is appended; it is rewritten whole (atomically) only when queued words join the last user message
+  or a repair adds results. A call sent lines 1..count, the last only up to its first lastParts parts.
+- The turn (`turn.ts`): before every call it reads the agent module, takes its provider from the registry, assembles the
+  context, asks for the tools, puts queued words in, and repairs tool calls without a result (`history.ts`). Then it streams,
+  publishes live, stores the answer (thinking and tool calls tagged with `provider`), runs the tool calls side by side
+  (`tools.ts`) and sends their results back in one user message with any queued words. Temporary trouble (error event
+  with `retryable`, or a thrown lost connection, `trouble.ts`) waits 2, 4, 8 … 30 s visibly and tries again; a refusal or
+  another error ends in state `error` with the provider's words. Stop keeps what was streamed and answers running calls
+  "Stopped by the user."; send now drops the partial answer and calls again. States: idle, running, error.
+- Usage per call is what each provider reports, kept as is in the call file. The meaning of `input` differs by provider
+  (whether it includes cached tokens) until that is settled; do not add across providers yet.
+- Events (`types.ts` `SessionEvent`; each has `session` and `at`): session.created, session.changed (summary: state, title,
+  error, waiting, queued), session.draft, message.added / message.updated (index, message, meta), messages.truncated
+  (length), text.chunk / thinking.chunk (index of the answer, call, text, estimatedOutput), tool.called (in the stream),
+  tool.started, tool.finished (index of the assistant message, callId, isError, preview), call.started (index, call,
+  provider, model, assembly totals and problems), call.ended (outcome, usage), turn.waiting (reason, attempt, inMs, text),
+  turn.error (message).
+- Not yet: the usage-limit pause (`waiting_reset`, T7), fitting oversized pictures (PA3), turning another provider's
+  tool calls into text when the model changes (PA1 second half), undo/redo, built-in tools.
