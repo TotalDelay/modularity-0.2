@@ -4,13 +4,15 @@
 //
 // What this route needs, and nothing more:
 // - the access token from Claude Code's login file (Claude Code owns that file and refreshes
-//   it; when the token is about to run out, Claude Code is run once to refresh it);
+//   it; when the token is about to run out, Claude Code is run once to refresh it, with HOME set
+//   to the folder that holds the file's `.claude` folder, so it refreshes this very file);
 // - the headers and beta features Claude Code sends, with its version (some models need a
 //   newer version; when Claude names the version it needs, it is learned and the call is made once more);
 // - one block at the start of the system part that this route requires for billing. It is
 //   returned as a route block, so the app can show it; it carries no instruction.
 
 import fs from "node:fs/promises";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import type { ClaudePurpose, ClaudeRoute, ClaudeSignIn } from "../signin.ts";
 
@@ -51,8 +53,11 @@ const refreshMargin = 120_000;
 export type PersonalSignInOptions = {
   /** The full path of Claude Code's login file, from the instance's settings. There is no default. */
   loginFile: string;
-  /** Gets Claude Code to refresh its login file; the default runs Claude Code once. Tests pass their own. */
-  refreshLogin?: () => Promise<void>;
+  /**
+   * Gets Claude Code to refresh the login file kept under `claudeHome` (the HOME Claude Code is run
+   * with); the default runs Claude Code once. Tests pass their own.
+   */
+  refreshLogin?: (claudeHome: string) => Promise<void>;
   /** The clock, in milliseconds; tests pass their own. */
   now?: () => number;
 };
@@ -79,10 +84,30 @@ async function readLogin(file: string): Promise<Login> {
   return { accessToken: login.accessToken, expiresAt: typeof login.expiresAt === "number" ? login.expiresAt : 0 };
 }
 
+/**
+ * The HOME Claude Code must run with to refresh this login file: the file's grandparent when the
+ * path ends in `.claude/.credentials.json`, else null (Claude Code keeps its login nowhere else).
+ */
+export function claudeHomeFor(loginFile: string): string | null {
+  const file = path.resolve(loginFile);
+  const folder = path.dirname(file);
+  if (path.basename(file) !== ".credentials.json" || path.basename(folder) !== ".claude") return null;
+  return path.dirname(folder);
+}
+
+/** The environment Claude Code is run with for a refresh: the app's own, with HOME and TERM set. */
+export function refreshEnvironment(claudeHome: string, base: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  return { ...base, HOME: claudeHome, TERM: "dumb" };
+}
+
 /** Runs Claude Code once (it refreshes its own login when it starts). Never blocks the process. */
-function runClaudeCode(): Promise<void> {
+function runClaudeCode(claudeHome: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn("claude", ["-p", ".", "--model", "sonnet"], { stdio: "ignore", timeout: 60_000 });
+    const child = spawn("claude", ["-p", ".", "--model", "sonnet"], {
+      stdio: "ignore",
+      timeout: 60_000,
+      env: refreshEnvironment(claudeHome),
+    });
     child.on("error", (error) => reject(new Error(`Could not run Claude Code to refresh the login: ${error.message}`)));
     child.on("close", () => resolve());
   });
@@ -92,6 +117,7 @@ function runClaudeCode(): Promise<void> {
 export function createPersonalSignIn(options: PersonalSignInOptions): ClaudeSignIn {
   const refreshLogin = options.refreshLogin ?? runClaudeCode;
   const now = options.now ?? Date.now;
+  const claudeHome = claudeHomeFor(options.loginFile);
   const learnedVersion = new Map<string, string>();
   // One refresh at a time, shared by every request that needs it meanwhile.
   let refreshing: Promise<void> | null = null;
@@ -103,12 +129,22 @@ export function createPersonalSignIn(options: PersonalSignInOptions): ClaudeSign
   async function token(): Promise<string> {
     let login = await readLogin(options.loginFile);
     if (login.expiresAt - now() >= refreshMargin) return login.accessToken;
-    refreshing ??= refreshLogin().finally(() => {
+    if (claudeHome === null) {
+      throw new Error(
+        `The Claude Code login needs a refresh, but Claude Code can only refresh a login file named ${claudeCodeLoginFile}; this one is ${options.loginFile}`,
+      );
+    }
+    refreshing ??= refreshLogin(claudeHome).finally(() => {
       refreshing = null;
     });
     await refreshing;
     login = await readLogin(options.loginFile);
-    if (login.expiresAt <= now()) throw new Error("The Claude Code login has run out and could not be refreshed; sign in with Claude Code again");
+    if (login.expiresAt <= now()) {
+      throw new Error(
+        `The Claude Code login in ${options.loginFile} has run out and Claude Code did not refresh it; ` +
+          `sign in with Claude Code for that account (run claude with HOME=${claudeHome})`,
+      );
+    }
     return login.accessToken;
   }
 
