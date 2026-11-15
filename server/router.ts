@@ -44,6 +44,9 @@ export type Router = {
 export type RouterOptions = {
   log?: (line: string) => void;
   maxBodyBytes?: number;
+  // Gives the status for an error that is not an HttpError (say a storage error with its code);
+  // undefined leaves it a 500. The error's message goes back unchanged either way.
+  statusOf?: (error: unknown) => number | undefined;
 };
 
 type Segment = { literal: string } | { param: string };
@@ -172,7 +175,7 @@ export function createRouter(options: RouterOptions = {}): Router {
       }
       return true;
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500;
+      const status = error instanceof HttpError ? error.status : (options.statusOf?.(error) ?? 500);
       const message = error instanceof Error ? error.message : String(error);
       if (status >= 500) log(`${label} failed: ${error instanceof Error ? error.stack : message}`);
       else log(`${label} answered ${status}: ${message}`);

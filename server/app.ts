@@ -1,4 +1,4 @@
-// Puts the server together: claims the data folder, answers HTTP on this computer only, serves
+// Puts the server together: claims the data folder, opens its storage, answers HTTP on this computer only, serves
 // the page from ui/ and keeps the live event stream. Other parts register routes on `router`
 // and send live events with `publish`.
 import http from "node:http";
@@ -12,6 +12,14 @@ import { createEventStream } from "./events.ts";
 import type { LiveEvent } from "./events.ts";
 import { createStaticFiles } from "./static.ts";
 import { registerHealthRoutes } from "./routes/health.ts";
+import { openStore } from "../core/storage/store.ts";
+import type { Store } from "../core/storage/store.ts";
+import { storageErrorStatus } from "./routes/storage-routes.ts";
+import { registerDataFolderRoutes, logProblems } from "./routes/data-folder.ts";
+import { registerEnvironmentRoutes } from "./routes/environments.ts";
+import { registerModuleRoutes } from "./routes/modules.ts";
+import { registerModuleFileRoutes } from "./routes/module-files.ts";
+import { registerWireRoutes } from "./routes/wires.ts";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const HOST = "127.0.0.1";
@@ -30,6 +38,8 @@ export type App = {
   port: number;
   url: string;
   router: Router;
+  // The data folder's storage (environments, modules, files, wires).
+  store: Store;
   publish(event: LiveEvent): void;
   // Ends the live streams and open connections, stops listening and removes the running record.
   stop(): Promise<void>;
@@ -40,10 +50,25 @@ export async function startApp(options: AppOptions): Promise<App> {
   const dataDir = path.resolve(options.dataDir);
   const claim = claimDataFolder(dataDir, { log });
 
-  const router = createRouter({ log });
+  let store: Store;
+  try {
+    store = await openStore(dataDir);
+  } catch (error) {
+    claim.release();
+    throw error;
+  }
+  logProblems(store.problems(), log);
+
+  const router = createRouter({ log, statusOf: storageErrorStatus });
   const events = createEventStream({ log, pingMs: options.pingMs });
   const files = createStaticFiles(options.uiDir ?? path.join(REPO_ROOT, "ui"));
+  const storage = { store, publish: events.publish };
   registerHealthRoutes(router, { dataDir });
+  registerDataFolderRoutes(router, { ...storage, log });
+  registerEnvironmentRoutes(router, storage);
+  registerModuleRoutes(router, storage);
+  registerModuleFileRoutes(router, storage);
+  registerWireRoutes(router, storage);
 
   let port = options.port;
   // Answers only to this computer's own addresses, so a web page elsewhere cannot reach the app
@@ -97,5 +122,5 @@ export async function startApp(options: AppOptions): Promise<App> {
     return stopping;
   }
 
-  return { dataDir, port, url: `http://${HOST}:${port}`, router, publish: events.publish, stop };
+  return { dataDir, port, url: `http://${HOST}:${port}`, router, store, publish: events.publish, stop };
 }
