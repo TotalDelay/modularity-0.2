@@ -2,18 +2,22 @@
 // "What it gets" on an agent: the complete assembled context, top to bottom, exactly as the model
 // receives it. Totals first (what the sign-in route adds on its own line), then every problem, then
 // what the sign-in route itself puts before the pieces (Claude's personal route; nothing for others),
-// then each wire's pieces in order under a thin source header. Dragging a group's head changes the order of the wires; the canvas and the
+// then each wire's pieces in order under a thin source header, a pin mark exactly where each of the user's
+// cache pins sits (with its warmth per model, counting down on the view's clock), and the conversation pin last. Dragging a group's head changes the order of the wires; the canvas and the
 // numbers follow. Only groups that changed are redrawn, and the group the reader is looking at
 // stays where it is on the screen (CARRY-OVER U2, U4).
 import { el, setText } from "../lib/dom.ts";
 import { api, messageOf } from "../lib/api.ts";
-import type { ContextAssembly, WireReport } from "../../core/assembly/types.ts";
+import type { ContextAssembly, PinsReport, WireReport } from "../../core/assembly/types.ts";
 import type { ViewContext } from "./context.ts";
 import { isError } from "./data.ts";
 import { count, deliveryText, dropIndex, moveInOrder, sizeText, wireSize } from "./logic.ts";
 import { pieceElement } from "./pieces.ts";
 import { routeReports, routeTotals } from "./agent-choices.ts";
 import type { RouteAnswer } from "./agent-choices.ts";
+import { agentPinProblems, isPinProblemCode, wirePinProblems } from "./pin-logic.ts";
+import { pinMarkElement, pinProblemElements } from "./pin-marks.ts";
+import type { PinMark } from "./pin-marks.ts";
 
 export type WhatItGets = { element: HTMLElement; update(): void; dispose(): void };
 
@@ -27,8 +31,9 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
   const problems = el("ul", { class: "cx-gets-problems-list", hidden: true });
   const message = el("div", { class: "cx-gets-message", hidden: true });
   const groups = el("div", { class: "cx-groups" });
+  const conversation = el("div", { class: "cx-gets-conversation", "data-test": "gets-conversation" });
   const dropLine = el("div", { class: "cx-drop-line", hidden: true });
-  const scroller = el("div", { class: "cx-gets-scroll" }, problems, route, message, groups, dropLine);
+  const scroller = el("div", { class: "cx-gets-scroll" }, problems, route, message, groups, conversation, dropLine);
   const element = el("div", { class: "cx-gets", "data-test": "gets-panel" }, el("div", { class: "cx-gets-top" }, routeTotal, totals, allTotal, routeNote, note), scroller);
   let routeSignature = "";
 
@@ -55,14 +60,16 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
     route.hidden = pieces.length === 0;
   }
 
-  const drawn = new Map<string, { element: HTMLElement; signature: string }>();
+  const drawn = new Map<string, { element: HTMLElement; signature: string; marks: PinMark[] }>();
+  let conversationMark: { mark: PinMark | null; signature: string } = { mark: null, signature: "" };
   let order: string[] = [];
 
   function sourceLabel(report: WireReport): string {
     return report.source.found ? report.source.label : `missing module ${report.source.id}`;
   }
 
-  function groupElement(report: WireReport, assembly: ContextAssembly): HTMLElement {
+  function groupElement(report: WireReport, assembly: ContextAssembly, marks: PinMark[]): HTMLElement {
+    const pins = assembly.report.pins;
     const size = wireSize(report);
     const grip = el("span", { class: "cx-grip", title: "Drag to change the order" }, "⠿");
     const head = el("div", { class: "cx-group-head", "data-test": "group-head" }, grip,
@@ -70,9 +77,25 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
       el("span", { class: "cx-group-source" }, sourceLabel(report)),
       el("span", { class: "cx-group-what" }, deliveryText(report.delivers, report.source.found ? ctx.fileCountOf(report.source.id) : null)),
       el("span", { class: "cx-group-size" }, sizeText(size.characters, size.estimatedTokens)));
-    const group = el("section", { class: `cx-group${report.problems.length ? " cx-group-bad" : ""}`, "data-wire": report.wireId }, head);
-    for (const problem of report.problems) group.append(el("div", { class: "cx-group-problem" }, problem.message));
-    for (const piece of report.pieces) group.append(pieceElement(sourceLabel(report), piece, assembly.pieces[piece.index]?.text ?? ""));
+    const bad = report.problems.some((problem) => !isPinProblemCode(problem.code)) || wirePinProblems(pins, report.wireId).some((problem) => problem.blocksCall);
+    const group = el("section", { class: `cx-group${bad ? " cx-group-bad" : ""}`, "data-wire": report.wireId }, head);
+    for (const problem of report.problems) {
+      if (!isPinProblemCode(problem.code)) group.append(el("div", { class: "cx-group-problem" }, problem.message));
+    }
+    const pinProblems = wirePinProblems(pins, report.wireId);
+    let problemsShown = false;
+    for (const piece of report.pieces) {
+      group.append(pieceElement(sourceLabel(report), piece, assembly.pieces[piece.index]?.text ?? ""));
+      const pin = pins.list.find((item) => item.kind === "wire" && item.afterPiece === piece.index);
+      if (pin) {
+        const mark = pinMarkElement(pin, pins, pin.wireId === report.wireId ? pinProblems : []);
+        marks.push(mark);
+        group.append(mark.element);
+        problemsShown ||= pin.wireId === report.wireId;
+      }
+    }
+    // A pin with nowhere to sit (the wire sends nothing): its problems still show, in the group.
+    if (!problemsShown) group.append(...pinProblemElements(pinProblems));
     if (report.pieces.length === 0 && report.problems.length === 0) group.append(el("div", { class: "cx-group-empty" }, "Sends nothing."));
     head.addEventListener("pointerdown", (event) => startReorder(event, report.wireId, group));
     return group;
@@ -101,6 +124,8 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
       message.hidden = !assembly;
       groups.replaceChildren();
       drawn.clear();
+      conversation.replaceChildren();
+      conversationMark = { mark: null, signature: "" };
       ctx.boxesMoved();
       return;
     }
@@ -110,11 +135,7 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
     totals.title = report.tokenEstimate;
     keep(() => drawRoute(answer, t));
 
-    problems.replaceChildren(...report.problems.map((problem) => {
-      const position = report.wires.find((wire) => wire.wireId === problem.wireId)?.position;
-      return el("li", { class: "cx-gets-problem" }, position === undefined ? problem.message : `Wire ${position + 1}: ${problem.message}`);
-    }));
-    problems.hidden = report.problems.length === 0;
+    drawProblems(report.problems, report.pins, report.wires);
     message.className = "cx-gets-message";
     message.textContent = "Nothing is wired into this agent, so it gets no context at all. Drag from a context module's right edge, a file or selected lines to this agent.";
     message.hidden = report.wires.length > 0;
@@ -125,12 +146,16 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
       wires.forEach((wire, index) => {
         seen.add(wire.wireId);
         const texts = wire.pieces.map((piece) => assembly.pieces[piece.index]?.text ?? "");
-        const signature = JSON.stringify([wire, texts, wire.source.found ? ctx.fileCountOf(wire.source.id) : null]);
+        const pins = report.pins;
+        const signature = JSON.stringify([wire, texts, wire.source.found ? ctx.fileCountOf(wire.source.id) : null,
+          pins.list.filter((pin) => wire.pieces.some((piece) => piece.index === pin.afterPiece)), wirePinProblems(pins, wire.wireId),
+          pins.takesPins, pins.provider]);
         let entry = drawn.get(wire.wireId);
         if (!entry || entry.signature !== signature) {
-          const fresh = groupElement(wire, assembly);
+          const marks: PinMark[] = [];
+          const fresh = groupElement(wire, assembly, marks);
           if (entry) entry.element.replaceWith(fresh);
-          entry = { element: fresh, signature };
+          entry = { element: fresh, signature, marks };
           drawn.set(wire.wireId, entry);
         }
         if (groups.children[index] !== entry.element) groups.insertBefore(entry.element, groups.children[index] ?? null);
@@ -140,8 +165,47 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
       }
     });
     order = wires.map((wire) => wire.wireId);
+    keep(() => drawConversation(report.pins));
     ctx.boxesMoved();
   }
+
+  /** Wire problems in red; the agent's pin problems (and any pin problem that refuses calls) with them, red only when they refuse. */
+  function drawProblems(wireProblems: ContextAssembly["report"]["problems"], pins: PinsReport, wires: WireReport[]): void {
+    const where = (wireId: string | null) => {
+      const position = wires.find((wire) => wire.wireId === wireId)?.position;
+      return position === undefined ? "" : `Wire ${position + 1}: `;
+    };
+    const items = [
+      ...wireProblems.filter((problem) => !isPinProblemCode(problem.code)).map((problem) => ({ text: `${where(problem.wireId)}${problem.message}`, red: true })),
+      ...pins.problems.filter((problem) => problem.blocksCall).map((problem) => ({ text: `${where(problem.wireId)}${problem.message}`, red: true })),
+      ...agentPinProblems(pins).filter((problem) => !problem.blocksCall).map((problem) => ({ text: problem.message, red: false })),
+    ];
+    problems.replaceChildren(...items.map((item) => el("li", { class: `cx-gets-problem${item.red ? "" : " cx-gets-quiet"}`, "data-test": "gets-problem" }, item.text)));
+    problems.hidden = items.length === 0;
+    problems.classList.toggle("cx-gets-problems-quiet", items.every((item) => !item.red));
+  }
+
+  /** The conversation pin after everything else: it sits on the last message of every call. */
+  function drawConversation(pins: PinsReport): void {
+    const pin = pins.list.find((item) => item.kind === "conversation") ?? null;
+    const signature = JSON.stringify([pin, pins.takesPins, pins.provider, pins.conversationPin]);
+    if (signature === conversationMark.signature) return;
+    if (!pin) {
+      conversationMark = { mark: null, signature };
+      conversation.replaceChildren(el("div", { class: "cx-group-empty" }, "Conversation pin off: the conversation is not cached."));
+      return;
+    }
+    const mark = pinMarkElement(pin, pins, []);
+    conversationMark = { mark, signature };
+    conversation.replaceChildren(el("div", { class: "cx-gets-conversation-note" }, "Then the conversation, its last message carrying:"), mark.element);
+  }
+
+  // The countdowns follow the view's one clock, only while this is open.
+  const stopTicking = ctx.onTick((now) => {
+    if (element.hidden) return;
+    for (const entry of drawn.values()) for (const mark of entry.marks) mark.refresh(now);
+    conversationMark.mark?.refresh(now);
+  });
 
   // ---- changing the order by dragging a group ----
   function startReorder(event: PointerEvent, wireId: string, group: HTMLElement): void {
@@ -193,5 +257,5 @@ export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets 
     head.addEventListener("pointercancel", end);
   }
 
-  return { element, update, dispose: () => drawn.clear() };
+  return { element, update, dispose: () => { stopTicking(); drawn.clear(); } };
 }

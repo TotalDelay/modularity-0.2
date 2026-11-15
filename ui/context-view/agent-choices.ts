@@ -57,8 +57,11 @@ export function modelView(settings: AgentSettings, reading: Reading<ModelList> |
   }
   if (reading.state === "loading") return { ...shown, items: null, notes: [{ text: "loading models", kind: "quiet" }], model: null, listed: false };
   if (reading.state === "failed") {
-    // 409: the provider is off or not set up, which its own line already says; anything else is a breakage.
-    return { ...shown, items: null, notes: [{ text: reading.message, kind: reading.status === 409 ? "quiet" : "problem" }], model: null, listed: false };
+    // 409: the provider is off or not set up, which its own line already says (once, there); anything else is a breakage.
+    const note: Note = reading.status === 409
+      ? { text: "models show once the provider is set up", kind: "quiet" }
+      : { text: reading.message, kind: "problem" };
+    return { ...shown, items: null, notes: [note], model: null, listed: false };
   }
   const { models, problem } = reading.value;
   const items = models.map((model) => ({ value: model.id, label: model.label, hint: model.id, code: true, on: model.id === current }));

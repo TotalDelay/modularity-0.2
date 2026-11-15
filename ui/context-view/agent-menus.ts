@@ -1,18 +1,21 @@
 /// <reference lib="dom" />
-// The three menus of an agent module: provider, model and effort. Each is a button showing the agent's
+// The menus of an agent module: provider, model, effort and its conversation pin. Each is a button showing the agent's
 // value that opens the app's box menu; under it, small notes in plain words (loading, the server's
 // words, "not in the provider's list", an effort the model does not offer). What a menu offers comes
-// from the shared provider lists; the rules are in agent-choices.ts. Picking hands the new value to the
-// agent body, which saves it at once.
+// from the shared provider lists; the rules are in agent-choices.ts (and pin-logic.ts for the conversation pin).
+// Picking hands the new value to the agent body, which saves it at once.
 import { el, setText } from "../lib/dom.ts";
 import { boxMenu } from "../lib/box-menu.ts";
 import type { MenuItem } from "../lib/box-menu.ts";
 import { modelList, onProviderLists, providerList } from "../lib/provider-lists.ts";
-import type { AgentSettings } from "../../core/storage/types.ts";
+import type { AgentModuleSettings, ConversationPin } from "../../core/storage/types.ts";
+import type { PinsReport } from "../../core/assembly/types.ts";
 import { effortView, modelView, providerView } from "./agent-choices.ts";
 import type { Choice, Note } from "./agent-choices.ts";
+import { conversationPinNote, conversationPinView } from "./pin-logic.ts";
 
-type Key = keyof AgentSettings;
+type AgentSettings = AgentModuleSettings;
+type Key = "provider" | "model" | "effort";
 
 export type AgentMenus = {
   element: HTMLElement;
@@ -25,7 +28,14 @@ type Row = { button: HTMLButtonElement; text: HTMLElement; notes: HTMLElement; i
 
 const LABELS: Record<Key, string> = { provider: "Provider", model: "Model", effort: "Effort" };
 
-export function createAgentMenus(actions: { pick(key: Key, value: string): void; openProviders(): void; changed(): void }): AgentMenus {
+export function createAgentMenus(actions: {
+  pick(key: Key, value: string): void;
+  pickPin(value: ConversationPin): void;
+  /** The agent's pins as last assembled (null when not known). */
+  pins(): PinsReport | null;
+  openProviders(): void;
+  changed(): void;
+}): AgentMenus {
   let settings: AgentSettings = { provider: "", model: "", effort: "" };
   const rows = new Map<Key, Row>();
   const element = el("div", { class: "cx-fields" });
@@ -39,6 +49,31 @@ export function createAgentMenus(actions: { pick(key: Key, value: string): void;
     button.addEventListener("click", () => open(key));
     // Notes are made again when they change, so their link is heard here, once.
     notes.addEventListener("click", (event) => { if ((event.target as Element).closest(".cx-link")) actions.openProviders(); });
+  }
+
+  // The fourth menu: the conversation pin (on the last message of every call).
+  const pinText = el("span", { class: "cx-pick-text" });
+  const pinButton = el("button", { class: "cx-pick", type: "button", "data-field": "conversation-pin", "aria-haspopup": "menu" }, pinText, el("span", { class: "cx-pick-arrow", "aria-hidden": "true" }, "▾"));
+  const pinNotes = el("div", { class: "cx-notes", "data-notes": "conversation-pin" });
+  let pinNoteText: string | null = null;
+  element.append(el("span", { class: "lbl cx-field-label" }, "Conversation pin"), el("div", { class: "cx-field-cell" }, pinButton, pinNotes));
+  pinButton.addEventListener("click", () => {
+    const view = conversationPinView(settings.conversationPin);
+    boxMenu(pinButton, view.items.map((item) => ({
+      label: item.label, hint: item.hint, on: item.on,
+      pick: () => { if (view.fromDefault || item.value !== settings.conversationPin) actions.pickPin(item.value); },
+    })));
+  });
+  function drawPin(): void {
+    const view = conversationPinView(settings.conversationPin);
+    setText(pinText, view.button);
+    pinButton.title = `Conversation pin: ${view.button}`;
+    const note = conversationPinNote(actions.pins(), settings.conversationPin);
+    if (note !== pinNoteText) {
+      pinNoteText = note;
+      pinNotes.replaceChildren(...(note ? [noteElement({ text: note, kind: "quiet" })] : []));
+      actions.changed();
+    }
   }
 
   function open(key: Key): void {
@@ -91,6 +126,7 @@ export function createAgentMenus(actions: { pick(key: Key, value: string): void;
 
     const efforts = effortView(settings, models.model, models.listed);
     fill("effort", efforts.button, efforts.items, [efforts.note ? noteElement(efforts.note) : null]);
+    drawPin();
   }
 
   const stop = onProviderLists(draw);

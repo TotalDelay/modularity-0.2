@@ -5,6 +5,7 @@ import type { ContextAssembly, WireReport } from "../../core/assembly/types.ts";
 import type { ViewData } from "./data.ts";
 import { isError } from "./data.ts";
 import { deliveryText, sizeText, wireSize } from "./logic.ts";
+import { isPinProblemCode } from "./pin-logic.ts";
 
 export function wireReportOf(data: ViewData, wire: Wire): { report: WireReport; assembly: ContextAssembly } | null {
   const assembly = data.assemblies.get(wire.to);
@@ -22,7 +23,9 @@ export function wireLabel(data: ViewData, wire: Wire, fileCountOf: (id: string) 
     return { what, detail: assembly && isError(assembly) ? assembly.error : "size not known yet", bad: Boolean(assembly && isError(assembly)) };
   }
   const { report } = found;
-  if (report.problems.length > 0) return { what, detail: report.problems.map((problem) => problem.message).join(" "), bad: true };
+  // A pin's problems are shown with the pin (wire-pin.ts), red only when they block calls.
+  const problems = report.problems.filter((problem) => !isPinProblemCode(problem.code));
+  if (problems.length > 0) return { what, detail: problems.map((problem) => problem.message).join(" "), bad: true };
   const size = wireSize(report);
   return { what, detail: sizeText(size.characters, size.estimatedTokens), bad: false };
 }

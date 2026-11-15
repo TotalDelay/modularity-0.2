@@ -28,6 +28,8 @@ export type ViewContext = {
   openWireText(wireId: string): void;
   /** Opens the place where providers are set up (the bar line's Providers). */
   openProviders(): void;
+  /** Hears the view's one clock (every second, for the pins' countdowns); returns a function that stops hearing it. */
+  onTick(listener: (now: number) => void): () => void;
   labelOf(moduleId: string): string;
   fileCountOf(moduleId: string): number | null;
 };

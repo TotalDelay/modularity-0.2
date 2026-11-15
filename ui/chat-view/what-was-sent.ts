@@ -1,17 +1,20 @@
 /// <reference lib="dom" />
 // "What was sent" for one call, opened in place under the answer: everything the model received, in
 // order. First what the sign-in route itself put before the pieces (when the call record says so),
-// then every piece under its thin source header (the look of "What it gets" in the Context logic view),
-// the tool definitions, which messages of this chat went with it, and the call's usage numbers.
+// then every piece under its thin source header (the look of "What it gets" in the Context logic view), a pin
+// mark after each piece the call sent with a cache pin, the tool definitions, which messages of this chat went
+// with it (and the conversation pin on the last of them, when one was sent), and the call's usage numbers.
 import { el } from "../lib/dom.ts";
 import { api, messageOf } from "../lib/api.ts";
 import { pieceElement } from "../context-view/pieces.ts";
 import type { PieceReport } from "../../core/assembly/types.ts";
 import type { CallView, RoutePiece } from "../../core/session/types.ts";
 import { num, outcomeText } from "./logic.ts";
+import { sentPinMark } from "../context-view/pin-marks.ts";
+import { pinTime } from "../context-view/pin-logic.ts";
 
-/** Call files written before route pieces were kept have no routePieces: then nothing extra is shown. */
-type LoadedCall = Omit<CallView, "routePieces"> & { routePieces?: RoutePiece[] };
+/** Call files written before route pieces (or pins) were kept have none: then nothing extra is shown. */
+type LoadedCall = Omit<CallView, "routePieces" | "pins"> & { routePieces?: RoutePiece[]; pins?: CallView["pins"] };
 
 const chars = (text: string) => [...text].length;
 
@@ -37,11 +40,17 @@ export function renderCall(call: LoadedCall, partsNow: (index: number) => number
   });
   const reports = new Map<number, PieceReport>();
   for (const wire of call.assembly.wires) for (const piece of wire.pieces) reports.set(piece.index, piece);
+  let tokensSoFar = 0;
   call.pieceTexts.forEach((text, index) => {
     const source = call.pieces[index]?.source.label ?? "unknown source";
-    const element = pieceElement(source, reports.get(index) ?? plainReport(index, text), text);
+    const report = reports.get(index) ?? plainReport(index, text);
+    const element = pieceElement(source, report, text);
     element.dataset.piece = String(index);
     pieces.append(element);
+    tokensSoFar += report.estimatedTokens;
+    // The pin as this call sent it, on this piece.
+    const pin = call.pieces[index]?.cachePin;
+    if (pin) pieces.append(sentPinMark(`Cache pin ${pinTime(pin)} sent here · caches everything above · about ${num(tokensSoFar)} token${tokensSoFar === 1 ? "" : "s"}`));
   });
   if (route.length === 0 && call.pieceTexts.length === 0) {
     pieces.append(el("div", { class: "ch-faint" }, "No context pieces: nothing was wired into the agent for this call."));
@@ -64,8 +73,12 @@ export function renderCall(call: LoadedCall, partsNow: (index: number) => number
   const conversation = count === 0 ? "No messages." : count === 1
     ? `Message 1 of this chat, exactly as shown above${cut}.`
     : `Messages 1 to ${num(count)} of this chat, exactly as shown above${cut}.`;
+  const conversationPin = (call.pins ?? []).find((pin) => pin.kind === "conversation");
   root.append(el("div", { class: "ch-sent-head" }, el("span", { class: "lbl" }, "Conversation")),
     el("div", { class: "ch-sent-line", "data-test": "sent-messages" }, conversation));
+  if (conversationPin && count > 0) {
+    root.append(sentPinMark(`Conversation pin ${pinTime(conversationPin.pin)} sent on the last message (message ${num(count)}) · caches everything above plus the conversation`));
+  }
 
   const usage = call.usage;
   const cells: [string, string][] = usage

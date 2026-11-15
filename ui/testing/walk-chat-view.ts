@@ -69,7 +69,9 @@ try {
   const { module: context } = await call<{ module: { id: string } }>("POST", `/environments/${environment.id}/modules`, { kind: "context", label: "House rules" });
   await call("PUT", `/modules/${context.id}/file?path=${encodeURIComponent("rules.md")}`, { text: rules });
   await call("PUT", `/modules/${context.id}/file?path=${encodeURIComponent("style.md")}`, { text: style });
-  await call("POST", `/environments/${environment.id}/wires`, { from: context.id, to: agent.id, delivers: { kind: "whole" } });
+  const { wire } = await call<{ wire: { id: string } }>("POST", `/environments/${environment.id}/wires`, { from: context.id, to: agent.id, delivers: { kind: "whole" } });
+  // A cache pin on the wire (on its last piece, style.md); the agent keeps the default conversation pin (5 m).
+  await call("PUT", `/environments/${environment.id}/wires/${wire.id}/pin`, { pin: "5m" });
 
   const a = await browser.newPage(url);
   pages.push({ name: "A", page: a });
@@ -134,6 +136,13 @@ try {
     assert.deepEqual(heads, ["House rules · rules.md", "House rules · style.md"]);
     assert.equal(await a.eval("document.querySelectorAll('[data-test=sent-panel] [data-route]').length"), 0);
     assert.match(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-messages]"), /^Message 1 of this chat, exactly as shown above\.$/);
+    // The pins this call sent: the wire's after its piece, the conversation pin on the last message.
+    assert.deepEqual(await a.eval(`[...document.querySelectorAll("[data-test=sent-panel][data-call='1'] [data-test=sent-pieces] > *")].map((e) => e.dataset.test === "sent-pin" ? "pin" : e.dataset.piece)`), ["0", "1", "pin"]);
+    assert.equal(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-pieces] [data-test=sent-pin]"), "◆Cache pin 5 m sent here · caches everything above · about 17 tokens");
+    assert.equal(await text(a, "[data-test=sent-panel][data-call='1'] [data-test=sent-messages] + [data-test=sent-pin]"),
+      "◆Conversation pin 5 m sent on the last message (message 1) · caches everything above plus the conversation");
+    const panel = await a.rect("[data-test=sent-panel][data-call='1']");
+    await a.shot(path.join(shots, "what-was-sent-pins.png"), { left: panel.left - 6, top: Math.max(0, panel.top - 6), width: panel.width + 12, height: Math.min(panel.height + 12, 980) });
     // The fake provider's usage comes from its pretend cache (the agent's conversation pin writes it): shown as recorded.
     const used = record.usage;
     assert.ok(used.cacheWrite > 0, "the first call wrote the cache");
@@ -384,13 +393,14 @@ try {
     await a.click("[data-test=what-was-sent][data-call='1']");
     // The usage-limit wait: when it resets, the switch to carry on by itself, carrying on now.
     await a.waitFor("document.querySelector('[data-test=limit]')", "the usage-limit notice");
-    assert.match(await text(a, "[data-test=limit]"), /The usage limit is reached\. It resets in 2 h, at \d\d:\d\d\./);
+    // Late in the evening the reset falls on the next day, and the date is said too.
+    assert.match(await text(a, "[data-test=limit]"), /The usage limit is reached\. It resets in 2 h, at (\d\d? [A-Z][a-z]{2} )?\d\d:\d\d\./);
     assert.match(await text(a, "[data-test=limit]"), /Usage limit reached \(made up by the walk\)/);
     assert.equal(await text(a, "[data-test=chat-state]"), "Usage limit");
     assert.equal(await text(a, "[data-test=session-row].on .ch-row-state"), "Usage limit");
     await a.click("[data-test=carry-on-at-reset]");
     await a.waitFor("document.querySelector('[data-test=carry-on-at-reset]')?.classList.contains('on')", "carry on by itself: On");
-    assert.match(await text(a, "[data-test=limit]"), /It carries on at \d\d:\d\d\./);
+    assert.match(await text(a, "[data-test=limit]"), /It carries on at (\d\d? [A-Z][a-z]{2} )?\d\d:\d\d\./);
     await a.shot(path.join(shots, `${String(shotNumber + 1).padStart(2, "0")}a-usage-limit.png`));
     await a.click("[data-test=carry-on]");
     await idle(a, "the wait to end");

@@ -18,6 +18,7 @@ import path from "node:path";
 import { launchBrowser, sleep } from "./browser.ts";
 import type { Page } from "./browser.ts";
 import { createTestInstance } from "./test-instance.ts";
+import { walkPins } from "./walk-context-pins.ts";
 
 const keep = process.argv.includes("--keep");
 // Test data stays out of /tmp (docs/CARRY-OVER.md X8).
@@ -219,7 +220,7 @@ try {
 
   await step("a wire's label opens exactly what it delivers", async () => {
     const wires = (await call("GET", `/environments/${environmentId}/wires-into/${writer}`)).wires;
-    await a.click(`.cx-wire-label[data-wire=${wires[2].id}]`);
+    await a.click(`.cx-wire-label[data-wire=${wires[2].id}] [data-test=wire-open]`);
     await a.waitFor("document.querySelector('[data-test=wire-text]')", "the wire's text");
     assert.deepEqual(await texts(a, "[data-test=wire-text] .cx-piece-text"), ["Step one: outline\nStep two: draft\n"]);
   });
@@ -251,10 +252,13 @@ try {
   await step("a provider that is off: still offered, marked off, the model kept, a link to the set-up", async () => {
     await pick("provider", "Claude");
     await storedSettings({ provider: "claude", model: "fake-model", effort: "high" }, "the provider saved, model and effort kept");
-    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => e.textContent === "Claude is off; choose a sign-in for it in the settings first")`, "the server's words about the models");
+    // Said once, under the provider; the model menu only says it quietly.
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => e.textContent === "models show once the provider is set up")`, "the quiet words under the model");
     assert.equal(await shown("provider"), "Claude");
     assert.deepEqual(await notesOf("provider"), ["Claude is off: choose how it signs in.", "Set up providers ›"]);
     assert.equal(await shown("model"), "fake-model", "the current model is still shown");
+    assert.deepEqual(await notesOf("model"), ["models show once the provider is set up"], "said once: under the provider");
+    assert.deepEqual(await notesOf("conversation-pin"), [], "not said again under the conversation pin");
     const red = "rgb(211, 95, 95)";
     assert.notEqual(await a.eval(`getComputedStyle(document.querySelector(${q(inWriter("[data-notes=model] .cx-note"))})).color`), red, "the off provider's words are quiet, not red");
     // Claude is off, so its sign-in route adds nothing: nothing extra in What it gets.
@@ -324,7 +328,8 @@ try {
     const asked = (await a.eval<string[]>("window.__routeAsked")).length;
     await pick("provider", "Gemini");
     await storedSettings({ provider: "gemini", model: "fake-model", effort: "high" }, "Gemini saved");
-    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => /Gemini is off/.test(e.textContent))`, "Gemini's words about the models");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=provider] > *"))})].some((e) => /Gemini is off/.test(e.textContent))`, "Gemini's words under the provider");
+    await a.waitFor(`[...document.querySelectorAll(${q(inWriter("[data-notes=model] > *"))})].some((e) => e.textContent === "models show once the provider is set up")`, "the quiet words under the model");
     await sleep(300);
     assert.equal((await a.eval<string[]>("window.__routeAsked")).length, asked, "no route asked for Gemini");
     assert.equal(await a.eval("document.querySelector('[data-test=gets-route]').hidden && document.querySelector('[data-test=gets-route-total]').hidden"), true);
@@ -332,6 +337,8 @@ try {
     await storedSettings({ provider: "fake", model: "fake-model", effort: "high" }, "back on the fake provider");
     await a.waitFor(`document.querySelector(${q(inWriter("[data-field=model] .cx-pick-text"))}).textContent === "Fake model"`, "the model's label again");
   }, offModels);
+
+  await walkPins({ a, call, step, environmentId, writer, notes, plan, dataDir, shots, text, texts, inWriter, shown, notesOf, openMenu, menuRows });
 
   const b = await browser.newPage(url);
   pages.push({ name: "B", page: b });
@@ -400,7 +407,7 @@ try {
   await step("remove a wire from its exact text", async () => {
     const { wires } = await call("GET", `/environments/${environmentId}/wires-into/${writer}`);
     const broken = wires.find((wire: { delivers: { kind: string } }) => wire.delivers.kind === "files");
-    await a.click(`.cx-wire-label[data-wire=${broken.id}]`);
+    await a.click(`.cx-wire-label[data-wire=${broken.id}] [data-test=wire-open]`);
     await a.waitFor("document.querySelector('[data-test=wire-text]')", "the wire's text");
     assert.match(await text(a, "[data-test=wire-text] .cx-wt-problems"), /has no file "rules\/basics\.md" any more/);
     await a.shot(path.join(shots, "wire-text-with-problem.png"));
