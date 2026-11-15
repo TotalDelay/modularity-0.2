@@ -11,6 +11,17 @@ import type { Router } from "./router.ts";
 import { createEventStream } from "./events.ts";
 import type { LiveEvent } from "./events.ts";
 import { createStaticFiles } from "./static.ts";
+import { openSettings } from "./settings.ts";
+import type { SettingsKeeper } from "./settings.ts";
+import { createProviderSetup } from "./provider-setup.ts";
+import type { Env, ProviderSetup } from "./provider-setup.ts";
+import { createTestOnlyProvider } from "./fake-provider.ts";
+import type { FakeStep } from "../providers/fake/fake.ts";
+import { registerSettingsRoutes } from "./routes/settings.ts";
+import { registerProviderRoutes } from "./routes/providers.ts";
+import { registerSessionRoutes } from "./routes/sessions.ts";
+import { openSessions } from "../core/session/sessions.ts";
+import type { Sessions } from "../core/session/sessions.ts";
 import { registerHealthRoutes } from "./routes/health.ts";
 import { openStore } from "../core/storage/store.ts";
 import type { Store } from "../core/storage/store.ts";
@@ -33,6 +44,19 @@ export type AppOptions = {
   uiDir?: string;
   pingMs?: number;
   log?: (line: string) => void;
+  // Carry on with sessions left running (core recover()). Undefined: as the settings say (fresh data folder: on).
+  // Tests and test instances pass false.
+  resume?: boolean;
+  // Registers the test-only fake provider as "fake" (./start --fake-provider); an object gives its answer script.
+  fakeProvider?: boolean | { answer: FakeStep[] };
+  // Where API keys and the Google sign-in's client secret may be read from; default the process environment.
+  env?: Env;
+  // Replaces the network for the real providers (tests); default the built-in fetch.
+  providerFetch?: typeof fetch;
+  // The port Google's sign-in listener uses (0: any free one; tests); default the one it prefers.
+  geminiLoginPort?: number;
+  // The wait before a session tries a call again after temporary trouble (tests); default 2, 4, 8 … 30 s.
+  retryDelay?: (attempt: number) => number;
 };
 
 export type App = {
@@ -42,6 +66,9 @@ export type App = {
   router: Router;
   // The data folder's storage (environments, modules, files, wires).
   store: Store;
+  settings: SettingsKeeper;
+  providers: ProviderSetup;
+  sessions: Sessions;
   publish(event: LiveEvent): void;
   // Ends the live streams and open connections, stops listening and removes the running record.
   stop(): Promise<void>;
@@ -61,11 +88,35 @@ export async function startApp(options: AppOptions): Promise<App> {
   }
   logProblems(store.problems(), log);
 
-  const router = createRouter({ log, statusOf: storageErrorStatus });
   const events = createEventStream({ log, pingMs: options.pingMs });
+  let settings: SettingsKeeper;
+  let providers: ProviderSetup;
+  try {
+    settings = await openSettings(dataDir);
+    const fake = options.fakeProvider ? createTestOnlyProvider(options.fakeProvider === true ? undefined : options.fakeProvider.answer) : undefined;
+    providers = createProviderSetup({
+      dataDir, env: options.env ?? process.env, publish: events.publish, log, fetch: options.providerFetch, fake,
+      geminiLoginPort: options.geminiLoginPort,
+    });
+    await providers.apply(settings.get());
+    if (fake) log("the test-only fake provider is registered as \"fake\"");
+  } catch (error) {
+    events.close();
+    claim.release();
+    throw error;
+  }
+  const sessions = openSessions({
+    store, providers: providers.registry, publish: events.publish,
+    ...(options.retryDelay ? { retryDelay: options.retryDelay } : {}),
+  });
+
+  const router = createRouter({ log, statusOf: storageErrorStatus });
   const files = createStaticFiles(options.uiDir ?? path.join(REPO_ROOT, "ui"));
   const storage = { store, publish: events.publish };
   registerHealthRoutes(router, { dataDir });
+  registerSettingsRoutes(router, { settings, providers, publish: events.publish });
+  registerProviderRoutes(router, { providers, publish: events.publish });
+  registerSessionRoutes(router, { sessions });
   registerDataFolderRoutes(router, { ...storage, log });
   registerEnvironmentRoutes(router, storage);
   registerModuleRoutes(router, storage);
@@ -104,6 +155,9 @@ export async function startApp(options: AppOptions): Promise<App> {
       server.listen(options.port, HOST, () => { server.off("error", reject); resolve(); });
     });
   } catch (error) {
+    await sessions.close();
+    providers.close();
+    events.close();
     claim.release();
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EADDRINUSE") throw new Error(`Port ${options.port} is already in use by another program`);
@@ -113,18 +167,41 @@ export async function startApp(options: AppOptions): Promise<App> {
   port = (server.address() as AddressInfo).port;
   claim.setPort(port);
 
+  const resume = options.resume ?? settings.get().resumeOnStart;
+  if (resume) {
+    // Runs after the server listens; sessions left running carry on (and may call their provider).
+    sessions.recover().then(
+      (report) => {
+        log(`resume: ${report.resumed.length} session(s) carry on${report.resumed.length ? ` (${report.resumed.join(", ")})` : ""}, ${report.settled.length} set idle${report.settled.length ? ` (${report.settled.join(", ")})` : ""}`);
+        for (const problem of report.problems) log(`resume: could not read ${problem.path}: ${problem.message}`);
+      },
+      (error: unknown) => log(`resume failed: ${error instanceof Error ? error.stack : String(error)}`),
+    );
+  } else {
+    log("resume: off; sessions left running are not carried on");
+  }
+
   let stopping: Promise<void> | null = null;
   function stop(): Promise<void> {
-    stopping ??= new Promise<void>((resolve) => {
-      events.close();
-      server.close(() => {
-        claim.release();
-        resolve();
+    stopping ??= (async () => {
+      // The sessions end their turns first (they carry on at the next start), so their last events still go out.
+      try {
+        await sessions.close();
+      } catch (error) {
+        log(`closing the sessions failed: ${error instanceof Error ? error.stack : String(error)}`);
+      }
+      providers.close();
+      await new Promise<void>((resolve) => {
+        events.close();
+        server.close(() => {
+          claim.release();
+          resolve();
+        });
+        server.closeAllConnections();
       });
-      server.closeAllConnections();
-    });
+    })();
     return stopping;
   }
 
-  return { dataDir, port, url: `http://${HOST}:${port}`, router, store, publish: events.publish, stop };
+  return { dataDir, port, url: `http://${HOST}:${port}`, router, store, settings, providers, sessions, publish: events.publish, stop };
 }

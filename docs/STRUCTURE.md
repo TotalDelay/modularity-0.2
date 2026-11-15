@@ -59,7 +59,7 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 3. Sign-in goes in `providers/<id>/signin-official/` and, if wanted, `providers/<id>/signin-personal/`.
    The provider must work with `signin-personal/` deleted, so nothing else imports from it directly.
 4. Test it with recorded streams beside the code; never call the real service or read real sign-ins.
-5. Register it where the app starts (with `registry.register(...)`) and add a line here.
+5. Build it from the settings in `server/provider-setup.ts` (where the app registers providers) and add a line here.
 
 ## Core storage (`core/storage/`)
 
@@ -92,7 +92,7 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 
 ## Server, page shell and os doors (job server-shell)
 
-**Starting and stopping.** `./start [--data <folder>] [--port <n>] [--open]` in the repo root
+**Starting and stopping.** `./start [--data <folder>] [--port <n>] [--open] [--resume | --no-resume] [--fake-provider]` in the repo root
 (defaults: port 4300, data folder `../data` beside the repo; `--port 0` picks a free port). It listens on
 127.0.0.1 only and answers only requests whose Host is `127.0.0.1:<port>` or `localhost:<port>`.
 SIGTERM, SIGINT or SIGHUP stop it cleanly: live streams end, connections close, the running record goes.
@@ -100,7 +100,8 @@ SIGTERM, SIGINT or SIGHUP stop it cleanly: live streams end, connections close, 
 - `server/instance.ts`: one app per data folder. `<data>/running.json` (`format: 1`) holds the pid and
   `processIdentity(pid)` (os door: boot id + start time). A start refuses only when that pid still has
   that identity; a record of a gone process or a reused number (after a reboot) is replaced.
-- `server/app.ts`: `startApp({ dataDir, port })` → `{ url, port, dataDir, router, publish, stop() }`.
+- `server/app.ts`: `startApp({ dataDir, port, resume?, fakeProvider?, env?, providerFetch?, geminiLoginPort?, retryDelay? })` →
+  `{ url, port, dataDir, router, store, settings, providers, sessions, publish, stop() }` (see "Settings, providers and sessions").
   Order per request: Host check → `GET /events` → router → files from `ui/` → 404 JSON.
 - `server/about.ts`: app name and version. `server/routes/health.ts`: `GET /health` → `{ app, version, dataFolder }`.
 
@@ -224,7 +225,90 @@ Live events, one after each successful change (all carry `at`; then reload what 
 | `data.reindexed` | `problems` (how many) | `POST /reindex`: anything may have changed, reload all |
 
 **Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)`, `waitUntil`,
-`startTestApp(t)` (temp data folder, port 0, cleaned up), `call(url, method, address, body?)` and `withoutTime(event)`.
+`startTestApp(t, options?)` (temp data folder, port 0, cleaned up; also `resume: false`, `env: {}` and a network that
+refuses every request, so no test reads this machine's keys or reaches a real provider; other startApp options pass
+through), `call(url, method, address, body?)`, `withoutTime(event)`, `noNetwork` and `makeChatSetup(url)` (an environment
+with an agent on provider "fake" and a context module wired whole into it).
+
+## Settings, providers and sessions over HTTP (job session-routes)
+
+**Settings.** `server/settings.ts`: `<data>/settings.json`, read at start (written with the defaults when missing),
+changed one at a time with atomic writes. Choices only, never a secret:
+```
+{ "format": 1,
+  "providers": { "claude": { "signIn": "off", "loginFile": null }, "gemini": { "signIn": "off" } },
+  "resumeOnStart": true }
+```
+`signIn` is `"official"`, `"personal"` or `"off"` (a fresh data folder: both off). `loginFile` is the full path of Claude
+Code's login file for Claude's personal sign-in; the code has no default path (PC16; a suggestion for the page, not
+served yet, is `claudeCodeLoginFile` in the personal piece, relative to the home folder). A newer format or a broken file stops the start.
+
+**Providers.** `server/provider-setup.ts` builds the providers from the settings at start and after every settings
+change (only those whose settings changed): official → `signin-official/`, personal → `signin-personal/`, off → none.
+The sessions get one registry object whose contents are swapped (a running turn keeps its provider). The personal pieces
+are loaded only there, by a dynamic import of their file path inside a try, and described by local types, so a build
+without `signin-personal/` type checks, starts and serves; the provider's problem then says "this build has no personal
+sign-in for Claude" (tested on a copy of the code without both folders in `server/start-sessions.test.ts`; the tests of
+the personal pieces skip themselves when their folder is absent). Claude's saved model list: `<data>/providers/claude-models.json`.
+State per provider: `off`, `ready` (official: a key in the data folder's secrets or the environment variable;
+Claude personal: the login file exists; Gemini personal: a readable sign-in file) or `problem` with the plain reason.
+API keys go through the providers' own `saveApiKey` into `<data>/secrets/`; no route ever answers with a key or token.
+Gemini's personal sign-in takes the client secret only from `GEMINI_PERSONAL_CLIENT_SECRET` in the app's environment.
+
+**The test-only fake provider.** `./start --fake-provider` (or `startApp({ fakeProvider: true })`) registers
+`server/fake-provider.ts` as provider "fake" (model "fake-model"): every message gets the same short text in four chunks
+250 ms apart and made-up usage. `fakeProvider: { answer: [...] }` gives tests their own script. Never registered without it.
+Test instance: `./start --data "$(mktemp -d)" --port 4391 --no-resume --fake-provider`, then make an agent with
+`settings: { provider: "fake", model: "fake-model", effort: "low" }`.
+
+**Sessions.** `startApp` opens `openSessions({ store, providers: registry, publish })` (no tools yet). Resume (S4/X4):
+`recover()` runs after the server listens when started with `--resume` / `resume: true`, or with neither when the settings
+say `resumeOnStart` (a fresh data folder: yes); `--no-resume` / `resume: false` leaves running sessions as they are (tests
+and test instances always pass it). The log says `resume: N session(s) carry on (ids), M set idle (ids)` or `resume: off`.
+`stop()` calls `sessions.close()` first (turns end, they carry on at the next resume), then closes the streams and the server.
+
+| Method | Address | Body | Answer |
+|--------|---------|------|--------|
+| GET    | `/settings` | | `{ settings }` |
+| PUT    | `/settings` | any part of the settings, say `{ providers: { claude: { signIn: "official" } } }` | `{ settings }` (the whole; 400 for unknown names or wrong values) |
+| GET    | `/providers` | | `{ providers: [ProviderStatus] }` (claude, gemini, then fake when registered) |
+| GET    | `/providers/:id` | | `{ provider: ProviderStatus }` |
+| GET    | `/providers/:id/models` | | `{ models: [ModelInfo], problem }` (problem: Claude's note when the saved list was used); 409 off or unusable, 502 the provider failed |
+| PUT    | `/providers/:id/api-key` | `{ apiKey }` | `{ apiKeySet }` (claude, gemini; never the key) |
+| GET    | `/providers/claude/route-pieces?model=<id>` | | `{ signIn, pieces: [Piece] }`: what the sign-in route itself puts before the pieces (PC13) |
+| POST   | `/providers/gemini/login` | | `{ url }`: open it in a browser; `provider.login` follows; 409 when the secret or the piece is missing |
+| DELETE | `/providers/gemini/login` | | `{ cancelled }` |
+| POST   | `/sessions` | `{ environmentId, agentModuleId, title? }` | 201 `{ session: SessionSummary }` |
+| GET    | `/sessions?environment=<id>` | | `{ sessions, problems }` (newest change first; without `?environment` all) |
+| GET    | `/sessions/:id` | | `{ session, messages, meta, draft }` |
+| PUT    | `/sessions/:id/title` | `{ title }` | `{ session }` |
+| GET    | `/sessions/:id/draft` | | `{ text }` |
+| PUT    | `/sessions/:id/draft` | `{ text }` | `{ ok: true }` |
+| POST   | `/sessions/:id/messages` | `{ text?, images?: [{ data: "<base64, no data: prefix>", mediaType: "image/png" }], now? }` | `{ queued, session }` |
+| POST   | `/sessions/:id/send-now` | | `{ ok: true }` (cuts the answer or the wait; the queued words go in) |
+| POST   | `/sessions/:id/stop` | | `{ session }` (once idle) |
+| POST   | `/sessions/:id/tool-calls/:callId/cancel` | | `{ cancelled }` |
+| GET    | `/sessions/:id/calls` | | `{ calls: [CallRecord] }` |
+| GET    | `/sessions/:id/calls/:number` | | `{ call: CallRecord & { pieceTexts } }`: "what was sent" |
+| GET    | `/sessions/:id/images/:name` | | the picture (messages name it `images/0001.png`) |
+
+ProviderStatus: `{ id, label, signIn ("official" | "personal" | "off" | "built-in" for fake), state ("off" | "ready" |
+"problem"), problem (plain text or null), apiKey ({ set, from: "data folder" | "environment" | null } or null),
+loginFile? (claude), account? (gemini personal) }`. Session shapes are those of `core/session/types.ts`; storage errors keep
+their statuses (a missing session 404, a wrong input 400). Pictures in a message body count against the 10 MB body limit.
+
+**The page must show the route pieces.** `GET /providers/claude/route-pieces?model=` gives the blocks Claude's sign-in
+route adds before the pieces (the personal route's billing block, labelled as required by that route; none for the
+official route). The page shows them as pieces in an agent's "What it gets" and in a call's "what was sent" (the call
+file holds only the module pieces), so nothing the model receives is hidden.
+
+Live events of this part (besides the session events below, which carry `session`, so `GET /events?session=<id>` follows one):
+
+| Type | Fields | Sent after |
+|------|--------|------------|
+| `settings.changed` | `settings` (the whole) | `PUT /settings` |
+| `providers.changed` | | a settings change, a saved API key, a finished Google sign-in: reload `GET /providers` |
+| `provider.login` | `provider: "gemini"`, `ok`, `account` (ok) or `message` (failed) | Google's sign-in finished, failed or was cancelled |
 
 ## Context assembly (`core/assembly/`)
 
