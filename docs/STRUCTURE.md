@@ -46,6 +46,7 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
 - `providers/fake/fake.ts`: `createFakeProvider({ answers })` for tests. Each `send()` plays the next
   scripted answer (events plus `{ type: "wait", ms }` pauses) and records a copy of the request in
   `fake.requests`, so tests can check the exact pieces and their order.
+- `providers/gemini/gemini.ts`: `createGeminiProvider({ signIn })` with a route from `signin-official/official.ts` (`createOfficialSignIn({ dataFolder })`, key in `<data>/signin/gemini-api-key.json` or `GEMINI_API_KEY`) or `signin-personal/personal.ts` (`createPersonalSignIn({ dataFolder })`, login via `login.ts` `startLogin`); `translate.ts` and `stream.ts` are shared by both routes, `route.ts` is what a route provides.
 
 ### Adding a provider
 
