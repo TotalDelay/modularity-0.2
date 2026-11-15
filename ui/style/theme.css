@@ -45,5 +45,27 @@
   --space-7: 32px;
   --bar-line-height: 40px; /* one bar line; a box menu option has the same height */
   --button-height: 30px;
+  --button-small: 24px;    /* buttons inside a box (editor, panels) */
+  --field-height: 26px;    /* text fields inside a box */
+  --row-tight: 20px;       /* a box's head line */
+  --field-width: 280px;    /* a one-line text field in a bar */
+  --panel-width: 520px;    /* a small standing box (the empty state) */
   --grid-size: 64px;       /* the grid drawn behind the main area */
+  --shadow: 0 6px 18px rgba(0, 0, 0, .35); /* things that float above others (menus, open panels) */
+
+  /* code and plain text files */
+  --text-code: 13px;
+  --code-line: 20px;       /* one line in the editor and its line numbers */
+  --gutter-width: 44px;    /* the editor's line numbers */
+
+  /* the logic views' canvas */
+  --module-width: 264px;        /* a closed module box */
+  --module-width-open: 340px;   /* a context module showing its files */
+  --module-width-wide: 860px;   /* a context module with a file open beside its files */
+  --module-width-gets: 680px;   /* an agent showing what it gets */
+  --editor-height: 380px;
+  --gets-height: 62vh;          /* the scroll box of "What it gets" */
+  --wire-text-width: 560px;
+  --wire-label-width: 300px;
+  --port-size: 10px;
 }
