@@ -38,9 +38,9 @@ export function wireSize(report: WireReport): { characters: number; estimatedTok
 
 /** Where a piece came from, for its thin header: "Notes · plan.md · lines 4–9". */
 export function pieceSourceText(moduleLabel: string, path: string, lines: { from: number; to: number } | null): string {
-  if (!lines) return `${moduleLabel} · ${path}`;
-  const range = lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from}–${lines.to}`;
-  return `${moduleLabel} · ${path} · ${range}`;
+  const range = !lines ? "" : lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from}–${lines.to}`;
+  // A piece that is no file (what a sign-in route adds) has no path.
+  return [moduleLabel, path, range].filter((part) => part !== "").join(" · ");
 }
 
 /** Where each line starts, counted as the assembly counts lines: "\n" ends a line, "a\n" is one line, "" none. */

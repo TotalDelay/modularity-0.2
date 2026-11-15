@@ -37,8 +37,10 @@ export type ContextView = {
 const ROOM = 480; // empty canvas kept beyond the furthest box, so there is space to move into
 const LOAD_DELAY_MS = 30;
 
-export function mountContextView(main: HTMLElement, environment: Environment): ContextView {
+/** focusModule: a module to point out once it is drawn (brought into view and marked for a moment). */
+export function mountContextView(main: HTMLElement, environment: Environment, options: { focusModule?: string } = {}): ContextView {
   const environmentId = environment.id;
+  let focusPending = options.focusModule ?? null;
   let disposed = false;
   let data: ViewData = { environment, modules: [], wires: [], positions: {}, files: new Map(), assemblies: new Map() };
 
@@ -156,6 +158,16 @@ export function mountContextView(main: HTMLElement, environment: Environment): C
     }
     hint.hidden = data.modules.length > 0;
     boxesMoved();
+    if (focusPending) pointOut(focusPending);
+  }
+
+  function pointOut(id: string): void {
+    focusPending = null;
+    const box = boxes.get(id);
+    if (!box) return;
+    box.element.classList.add("cx-pointed");
+    requestAnimationFrame(() => { if (!disposed) box.element.scrollIntoView({ block: "center", inline: "center" }); });
+    setTimeout(() => box.element.classList.remove("cx-pointed"), 2400);
   }
 
   function dropBox(box: ModuleBox): void {

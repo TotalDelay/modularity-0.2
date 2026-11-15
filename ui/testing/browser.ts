@@ -36,6 +36,8 @@ export type Page = {
   doubleClick(target: string | Point): Promise<void>;
   /** Presses at `from`, moves in small steps to `to`, lets go. */
   drag(from: string | Point, to: string | Point, options?: { steps?: number }): Promise<void>;
+  /** Turns the mouse wheel over the target (deltaY > 0 scrolls down; one notch of a mouse is about 100–186). */
+  wheel(target: string | Point, deltaY: number): Promise<void>;
   type(text: string): Promise<void>;
   key(key: "Enter" | "Escape" | "Tab" | "Backspace", modifiers?: number): Promise<void>;
   /** Ctrl + a letter (say "s"). */
@@ -218,6 +220,12 @@ export async function launchBrowser(options: { folder: string; width?: number; h
         }
         buttons = 0;
         await mouse("mouseReleased", to.x, to.y, { clickCount: 1 });
+        await sleep(250);
+      },
+      async wheel(target, deltaY) {
+        const at = await pointOf(target);
+        await mouse("mouseMoved", at.x, at.y);
+        await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY, pointerType: "mouse" });
         await sleep(250);
       },
       async type(text) { await toFront(); await call("Input.insertText", { text }); await sleep(60); },

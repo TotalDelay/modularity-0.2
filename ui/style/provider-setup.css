@@ -1,0 +1,37 @@
+/* The stand-in provider set-up (provider-setup/panel.ts). Every class starts with "ps-". */
+.ps-button .ps-hint { font-style: normal; letter-spacing: .08em; color: var(--fg-dark); }
+.ps-button .ps-hint.ps-none { color: var(--accent); }
+.ps-panel { position: fixed; z-index: 60; width: var(--panel-width); max-height: calc(100vh - var(--bar-line-height) - var(--space-6)); overflow: auto;
+  background: var(--bg-darker); border: 1px solid var(--fg-dark); box-shadow: var(--shadow); display: flex; flex-direction: column; }
+.ps-top { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line); }
+.ps-top .lbl { color: var(--fg-light); padding-top: 3px; }
+.ps-top-note { flex: 1; font-size: var(--text-tiny); color: var(--fg-dark); line-height: 1.5; }
+.ps-close { color: var(--fg-dark); font-size: var(--text-title); line-height: 1; padding: 0 var(--space-1); }
+.ps-close:hover { color: var(--bright); }
+.ps-message { padding: var(--space-2) var(--space-4); }
+.ps-provider { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); border-bottom: 1px solid var(--line); }
+.ps-provider:last-child { border-bottom: 0; }
+.ps-head { display: flex; align-items: baseline; gap: var(--space-3); }
+.ps-name { color: var(--bright); font-size: var(--text); font-weight: 600; }
+.ps-state { font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; }
+.ps-state.ps-ready { color: var(--fg-light); }
+.ps-state.ps-ready::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: var(--space-2); background: var(--fg-light); }
+.ps-state.ps-off { color: var(--fg-dark); }
+.ps-state.ps-problem { color: var(--red); }
+.ps-sentence { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-small); color: var(--fg-light); line-height: 1.45; overflow-wrap: anywhere; }
+.ps-sentence:empty { display: none; }
+.ps-sentence.ps-bad { color: var(--red); }
+.ps-part { display: flex; flex-direction: column; gap: var(--space-1); }
+.ps-choices { display: flex; }
+.ps-choice { height: var(--button-small); padding: 0 var(--space-3); border: 1px solid var(--muted); margin-right: -1px; background: var(--bg-darker);
+  font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg-light); }
+.ps-choice:hover { color: var(--bright); position: relative; border-color: var(--fg-dark); }
+.ps-choice.on { color: var(--accent); border-color: var(--fg-dark); position: relative; background: var(--bg-dark); }
+.ps-row { display: flex; gap: var(--space-2); }
+.ps-row .ui-btn { height: var(--field-height); padding: 0 var(--space-3); }
+.ps-input { flex: 1; height: var(--field-height); }
+.ps-mono { font-family: var(--mono); font-size: var(--text-code); }
+.ps-mono::placeholder { font-family: var(--mono); }
+.ps-note { font-size: var(--text-tiny); color: var(--fg-dark); line-height: 1.5; }
+.ps-note:empty { display: none; }
+.ps-error { overflow-wrap: anywhere; }

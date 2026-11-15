@@ -30,6 +30,7 @@ test("sizes: exact characters, tokens marked as estimated", () => {
   assert.equal(pieceSourceText("Notes", "plan.md", { from: 4, to: 9 }), "Notes · plan.md · lines 4–9");
   assert.equal(pieceSourceText("Notes", "plan.md", { from: 2, to: 2 }), "Notes · plan.md · line 2");
   assert.equal(pieceSourceText("Notes", "plan.md", null), "Notes · plan.md");
+  assert.equal(pieceSourceText("Added by the sign-in route · Route", "", null), "Added by the sign-in route · Route");
 });
 
 test("a text selection becomes the lines it covers", () => {

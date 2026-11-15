@@ -6,7 +6,12 @@
 .eb-btn .eb-k { color: var(--fg-dark); }
 .eb-btn .eb-name { color: var(--bright); font-weight: 600; letter-spacing: .04em; text-transform: none; font-size: var(--text-small); }
 .eb-chev { color: var(--fg-dark); font-size: var(--text-tiny); }
+.eb-views { display: flex; }
+.eb-views > .eb-view + .eb-view { border-left: 1px solid var(--muted); }
 .eb-view { color: var(--fg-dark); }
+.eb-view.on { color: var(--bright); box-shadow: inset 0 -2px var(--accent); }
+.eb-line .zone.right > * { border-left: 1px solid var(--muted); }
+.eb-stand-in { color: var(--fg-dark); font-weight: 500; font-style: italic; letter-spacing: .08em; }
 .eb-new { position: relative; gap: var(--space-3); }
 .eb-input { width: var(--field-width); height: var(--field-height); padding: 0 var(--space-2); background: var(--bg-darker); border: 1px solid var(--fg-dark); outline: 0;
   color: var(--bright); font-size: var(--text-small); letter-spacing: 0; text-transform: none; font-weight: 400; }

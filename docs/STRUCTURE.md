@@ -171,10 +171,13 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
 **The page (job context-view).**
 - `ui/main.ts` keeps the list of environments and the current one (remembered in the window's local storage),
   shows the empty state (`environment-picker/env-empty.ts`) or the stand-in bar line (`environment-picker/env-bar.ts`,
-  marked as a stand-in until bar lines are user-built) and the Context logic view. Switching asks the view first
-  (`confirmLeave`, unsaved text is never dropped silently).
+  marked as a stand-in until bar lines are user-built) and one view of the environment: the Context logic view or the
+  Chat view (switched in the bar line; remembered per window in session storage, the last one used also in local
+  storage for a new window). Every view gives main `{ environmentId, kind, setEnvironment, confirmLeave, hasUnsaved,
+  flush?, dispose }`. Switching asks the view first (`confirmLeave`, unsaved text is never dropped silently).
 - `ui/lib/`: `api.ts` (`api(method, address, body)`, throws `ApiError` with the server's own words), `dom.ts`
-  (`el`, `svg`, `setText`, `setClass`: no HTML strings), `box-menu.ts` (the design rules' box menu; no side lists yet).
+  (`el`, `svg`, `setText`, `setClass`: no HTML strings), `box-menu.ts` (the design rules' box menu; no side lists yet),
+  `markdown.ts` (the Markdown agents write → elements, never HTML strings; parsing tested in node).
 - `ui/context-view/` (classes `cx-`): `view.ts` holds the view of one environment: reads everything in one go
   (`data.ts`: modules, wires, layout, file lists, each agent's assembly), newest reading wins, every live event
   or `reconnected` reads again; drawing is kept per id (boxes, rows, wires, labels, groups) and only what differs
@@ -185,12 +188,37 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   dragging a group), `wires.ts` + `wire-report.ts` (lines, labels that never cover each other), `wire-text.ts` (one
   wire's exact text, remove), `wire-drag.ts` (drawing a new wire), `adder.ts` (the +), `pieces.ts` (a piece under its
   thin source header), `logic.ts` (the plain rules, tested in node: label words, sizes, selection to lines, order).
+  `mountContextView(main, environment, { focusModule })` points a module out once drawn (the Chat view's agent link).
 - `ui/testing/`: node scripts that drive a headless Chromium (not page code; `ui.test.ts` skips them).
   `browser.ts`: `launchBrowser({ folder })` → `newPage(url)` with real pointer and key events, `waitFor`, `rect`,
   `drag`, `shot`, and the page's console errors (`takeProblems`). Each action brings its page to the front first:
   headless Chromium otherwise stops drawing frames now and then (rAF stops, screenshots hang).
   `walk-context-view.ts` walks the whole first page on a test instance (temp data under `~/.cache`, free port):
   `node ui/testing/walk-context-view.ts [--keep]` (about a minute; not part of `./check`).
+  `walk-chat-view.ts` (+ `walk-provider-setup.ts`) walks the Chat view and the provider set-up the same way, on a
+  `test-instance.ts` instance (`--no-resume --fake-provider`, clean environment, home folder inside the temp folder):
+  `node ui/testing/walk-chat-view.ts [--keep]`. `browser.ts` also has `wheel(target, deltaY)`.
+
+**The Chat view and the provider set-up (job chat-page).**
+- `ui/chat-view/` (classes `ch-`): `view.ts` (sessions of the environment on the left, newest change first, "New
+  session" with the only agent or a box menu of agents; the open session per window and environment), `session-list.ts`
+  (rows kept per session), `chat.ts` (one open session: title renamed by double-click, agent line, messages, live part,
+  typing box; reading newest-wins, events during a reading replayed on top, stream chunks applied once), `logic.ts` (tested
+  in node: how session events change the chat's model, the list of blocks and their keys, undo steps, picture tags,
+  wheel step, words), `blocks.ts` (each block's content: message, call without an answer, live answer with working
+  state and running tools with Cancel, waiting countdown with Try now, the usage-limit wait (reset time, Carry on now,
+  the carry-on-by-itself switch), error in the given words, queued with Send now),
+  `follower.ts` (U1, U2, U7, U8: follow only at the bottom, keep the first block in view, Back to bottom), `composer.ts`
+  (U9–U12: twin-measured growth, own undo, draft to the app after 300 ms and to local storage at once, Enter / Shift+Enter
+  / Ctrl+J, `/stop`, pictures by paste, drop or button as base64 with `[image #N]` tags), `what-was-sent.ts` (a call's
+  `routePieces` first, labelled as added by the sign-in (none in older call files), then its pieces under the "What it gets" piece look, tools,
+  messages sent, usage), `agent-line.ts` (agent, provider, model, effort, provider readiness; link to the Context logic view).
+- The page counts a session as working from the moment a send leaves until its answer comes back (the app may say
+  "idle" for a moment first); that state never shows "Idle" in between.
+- `ui/provider-setup/` (classes `ps-`): `panel.ts`, the stand-in place opened by the bar line's "Providers" button,
+  in place under it (no wall); per provider the sign-in choice (`PUT /settings`), the state from `GET /providers`, a
+  write-only API key field, Claude's login file path (the usual place only as a placeholder), Gemini's "Sign in with
+  Google" (`POST /providers/gemini/login`, a new tab, the result from `provider.login`). Follows `providers.changed`.
 
 **os doors.** `os/<thing>.ts` picks the system's version in `os/<system>/<thing>.ts`; same exported
 functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open with the desktop's

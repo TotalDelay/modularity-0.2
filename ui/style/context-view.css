@@ -39,6 +39,7 @@
 .cx-box.cx-moving { z-index: 2; border-color: var(--fg-light); box-shadow: var(--shadow); }
 .cx-box.cx-drop { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-darker)); }
 .cx-box.cx-bad { border-color: var(--red); }
+.cx-box.cx-pointed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); transition: box-shadow .4s, border-color .4s; }
 
 .cx-head { padding: var(--space-2) var(--space-3) var(--space-2); cursor: grab; user-select: none; border-bottom: 1px solid var(--line); touch-action: none; }
 .cx-moving .cx-head { cursor: grabbing; }
