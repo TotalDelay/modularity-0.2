@@ -31,6 +31,8 @@ import { registerEnvironmentRoutes } from "./routes/environments.ts";
 import { registerModuleRoutes } from "./routes/modules.ts";
 import { registerModuleFileRoutes } from "./routes/module-files.ts";
 import { registerWireRoutes } from "./routes/wires.ts";
+import { registerAssemblyRoutes } from "./routes/assembly.ts";
+import { registerLayoutRoutes } from "./routes/layout.ts";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const HOST = "127.0.0.1";
@@ -120,6 +122,8 @@ export async function startApp(options: AppOptions): Promise<App> {
   registerModuleRoutes(router, storage);
   registerModuleFileRoutes(router, storage);
   registerWireRoutes(router, storage);
+  registerAssemblyRoutes(router, storage);
+  registerLayoutRoutes(router, storage);
 
   let port = options.port;
   // Answers only to this computer's own addresses, so a web page elsewhere cannot reach the app

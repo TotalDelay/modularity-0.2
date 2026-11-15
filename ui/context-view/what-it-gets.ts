@@ -1,0 +1,163 @@
+/// <reference lib="dom" />
+// "What it gets" on an agent: the complete assembled context, top to bottom, exactly as the model
+// receives it. Totals first, then every problem, then each wire's pieces in order under a thin
+// source header. Dragging a group's head changes the order of the wires; the canvas and the
+// numbers follow. Only groups that changed are redrawn, and the group the reader is looking at
+// stays where it is on the screen (CARRY-OVER U2, U4).
+import { el, setText } from "../lib/dom.ts";
+import { api, messageOf } from "../lib/api.ts";
+import type { ContextAssembly, WireReport } from "../../core/assembly/types.ts";
+import type { ViewContext } from "./context.ts";
+import { isError } from "./data.ts";
+import { count, deliveryText, dropIndex, moveInOrder, sizeText, wireSize } from "./logic.ts";
+import { pieceElement } from "./pieces.ts";
+
+export type WhatItGets = { element: HTMLElement; update(): void; dispose(): void };
+
+export function createWhatItGets(ctx: ViewContext, agentId: string): WhatItGets {
+  const totals = el("div", { class: "cx-gets-totals", "data-test": "gets-totals" });
+  const note = el("div", { class: "cx-gets-note" }, "Below is everything this agent is sent, in order. The headers are not part of the text.");
+  const problems = el("ul", { class: "cx-gets-problems-list", hidden: true });
+  const message = el("div", { class: "cx-gets-message", hidden: true });
+  const groups = el("div", { class: "cx-groups" });
+  const dropLine = el("div", { class: "cx-drop-line", hidden: true });
+  const scroller = el("div", { class: "cx-gets-scroll" }, problems, message, groups, dropLine);
+  const element = el("div", { class: "cx-gets", "data-test": "gets-panel" }, el("div", { class: "cx-gets-top" }, totals, note), scroller);
+
+  const drawn = new Map<string, { element: HTMLElement; signature: string }>();
+  let order: string[] = [];
+
+  function sourceLabel(report: WireReport): string {
+    return report.source.found ? report.source.label : `missing module ${report.source.id}`;
+  }
+
+  function groupElement(report: WireReport, assembly: ContextAssembly): HTMLElement {
+    const size = wireSize(report);
+    const grip = el("span", { class: "cx-grip", title: "Drag to change the order" }, "⠿");
+    const head = el("div", { class: "cx-group-head", "data-test": "group-head" }, grip,
+      el("span", { class: "cx-group-pos" }, String(report.position + 1)),
+      el("span", { class: "cx-group-source" }, sourceLabel(report)),
+      el("span", { class: "cx-group-what" }, deliveryText(report.delivers, report.source.found ? ctx.fileCountOf(report.source.id) : null)),
+      el("span", { class: "cx-group-size" }, sizeText(size.characters, size.estimatedTokens)));
+    const group = el("section", { class: `cx-group${report.problems.length ? " cx-group-bad" : ""}`, "data-wire": report.wireId }, head);
+    for (const problem of report.problems) group.append(el("div", { class: "cx-group-problem" }, problem.message));
+    for (const piece of report.pieces) group.append(pieceElement(sourceLabel(report), piece, assembly.pieces[piece.index]?.text ?? ""));
+    if (report.pieces.length === 0 && report.problems.length === 0) group.append(el("div", { class: "cx-group-empty" }, "Sends nothing."));
+    head.addEventListener("pointerdown", (event) => startReorder(event, report.wireId, group));
+    return group;
+  }
+
+  /** Remembers which group is first in view and where, so a redraw above it does not move it. */
+  function keep(patch: () => void): void {
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = [...groups.children].find((child) => child.getBoundingClientRect().bottom > top) as HTMLElement | undefined;
+    const before = anchor ? anchor.getBoundingClientRect().top : 0;
+    const id = anchor?.dataset.wire;
+    patch();
+    const after = id ? drawn.get(id)?.element : undefined;
+    if (after && after.isConnected) scroller.scrollTop += after.getBoundingClientRect().top - before;
+  }
+
+  function update(): void {
+    if (element.hidden) return;
+    const assembly = ctx.data().assemblies.get(agentId);
+    if (!assembly || isError(assembly)) {
+      setText(totals, "");
+      message.textContent = assembly ? `Its context could not be assembled: ${assembly.error}` : "";
+      message.className = "cx-gets-message cx-gets-error";
+      message.hidden = !assembly;
+      groups.replaceChildren();
+      drawn.clear();
+      ctx.boxesMoved();
+      return;
+    }
+    const report = assembly.report;
+    const t = report.totals;
+    setText(totals, `${count(t.wires, "wire")} · ${count(t.pieces, "piece")} · ${sizeText(t.characters, t.estimatedTokens)}`);
+    totals.title = report.tokenEstimate;
+
+    problems.replaceChildren(...report.problems.map((problem) => {
+      const position = report.wires.find((wire) => wire.wireId === problem.wireId)?.position;
+      return el("li", { class: "cx-gets-problem" }, position === undefined ? problem.message : `Wire ${position + 1}: ${problem.message}`);
+    }));
+    problems.hidden = report.problems.length === 0;
+    message.className = "cx-gets-message";
+    message.textContent = "Nothing is wired into this agent, so it gets no context at all. Drag from a context module's right edge, a file or selected lines to this agent.";
+    message.hidden = report.wires.length > 0;
+
+    const wires = [...report.wires].sort((a, b) => a.position - b.position);
+    keep(() => {
+      const seen = new Set<string>();
+      wires.forEach((wire, index) => {
+        seen.add(wire.wireId);
+        const texts = wire.pieces.map((piece) => assembly.pieces[piece.index]?.text ?? "");
+        const signature = JSON.stringify([wire, texts, wire.source.found ? ctx.fileCountOf(wire.source.id) : null]);
+        let entry = drawn.get(wire.wireId);
+        if (!entry || entry.signature !== signature) {
+          const fresh = groupElement(wire, assembly);
+          if (entry) entry.element.replaceWith(fresh);
+          entry = { element: fresh, signature };
+          drawn.set(wire.wireId, entry);
+        }
+        if (groups.children[index] !== entry.element) groups.insertBefore(entry.element, groups.children[index] ?? null);
+      });
+      for (const [id, entry] of drawn) {
+        if (!seen.has(id)) { entry.element.remove(); drawn.delete(id); }
+      }
+    });
+    order = wires.map((wire) => wire.wireId);
+    ctx.boxesMoved();
+  }
+
+  // ---- changing the order by dragging a group ----
+  function startReorder(event: PointerEvent, wireId: string, group: HTMLElement): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const from = order.indexOf(wireId);
+    if (from < 0) return;
+    const head = event.currentTarget as HTMLElement;
+    head.setPointerCapture(event.pointerId);
+    const startY = event.clientY;
+    let target = from;
+    let moving = false;
+    const others = () => [...groups.children].filter((child) => child !== group) as HTMLElement[];
+    const move = (next: PointerEvent) => {
+      if (!moving && Math.abs(next.clientY - startY) < 4) return;
+      moving = true;
+      group.classList.add("cx-lifted");
+      group.style.transform = `translateY(${next.clientY - startY}px)`;
+      const rest = others();
+      const index = dropIndex(rest.map((child) => { const r = child.getBoundingClientRect(); return r.top + r.height / 2; }), next.clientY);
+      target = index >= from ? index + 1 : index;
+      const scrollTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
+      const edge = index < rest.length ? rest[index]!.getBoundingClientRect().top : (rest.at(-1)?.getBoundingClientRect().bottom ?? group.getBoundingClientRect().top);
+      dropLine.style.top = `${edge - scrollTop - 2}px`;
+      dropLine.hidden = false;
+    };
+    const end = async () => {
+      head.removeEventListener("pointermove", move);
+      head.removeEventListener("pointerup", end);
+      head.removeEventListener("pointercancel", end);
+      group.classList.remove("cx-lifted");
+      group.style.transform = "";
+      dropLine.hidden = true;
+      if (!moving) return;
+      const next = moveInOrder(order, from, target);
+      if (next.join() === order.join()) return;
+      try {
+        await api("PUT", `/environments/${ctx.environmentId()}/wires-into/${agentId}`, { wires: next });
+        if (!ctx.disposed()) ctx.reload();
+      } catch (error) {
+        if (ctx.disposed()) return;
+        message.className = "cx-gets-message cx-gets-error";
+        message.textContent = `The order could not be changed: ${messageOf(error)}`;
+        message.hidden = false;
+      }
+    };
+    head.addEventListener("pointermove", move);
+    head.addEventListener("pointerup", end);
+    head.addEventListener("pointercancel", end);
+  }
+
+  return { element, update, dispose: () => drawn.clear() };
+}

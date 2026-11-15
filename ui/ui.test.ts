@@ -12,7 +12,8 @@ const UI = path.dirname(fileURLToPath(import.meta.url));
 function pageFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return pageFiles(full);
+    // ui/testing/ holds node scripts that drive a test browser; they are not page code.
+    if (entry.isDirectory()) return entry.name === "testing" ? [] : pageFiles(full);
     return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [full] : [];
   });
 }

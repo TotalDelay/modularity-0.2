@@ -1,0 +1,26 @@
+/* The hidden attribute always hides, also where a class sets display. */
+[hidden] { display: none !important; }
+
+/* Pieces every view uses: buttons, text fields, error lines, the box menu. Names start with "ui-" or "bm". */
+.ui-btn { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--button-height); padding: 0 var(--space-3); border: 1px solid var(--muted);
+  font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg); background: var(--bg-darker); white-space: nowrap; }
+.ui-btn:hover { border-color: var(--fg-dark); color: var(--bright); }
+.ui-btn:disabled { color: var(--fg-dark); border-color: var(--muted); cursor: default; }
+.ui-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg-darker); }
+.ui-btn.primary:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
+.ui-btn.danger:hover { border-color: var(--red); color: var(--red); }
+.ui-btn.on { color: var(--bright); border-color: var(--fg-light); }
+.ui-input { height: var(--button-height); padding: 0 var(--space-3); background: var(--bg-darker); border: 1px solid var(--muted); color: var(--bright); font-size: var(--text-small); outline: 0; min-width: 0; }
+.ui-input:focus { border-color: var(--fg-dark); }
+.ui-input::placeholder { color: var(--fg-dark); }
+.ui-error { color: var(--red); font-size: var(--text-small); line-height: 1.45; }
+
+/* The box menu (lib/box-menu.ts): every option its own box, in the style of the bar buttons. */
+.boxmenu { position: fixed; inset: 0 auto auto 0; z-index: 70; pointer-events: none; }
+.bm-col { position: fixed; display: flex; flex-direction: column; align-items: flex-start; pointer-events: auto; }
+.bm-row { display: flex; margin-top: -1px; cursor: pointer; }
+.bm-box { display: flex; align-items: center; gap: var(--space-2); height: var(--bar-line-height); padding: 0 var(--space-3); background: var(--bg-darker); border: 1px solid var(--muted);
+  font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg-light); white-space: nowrap; box-shadow: var(--shadow); }
+.bm-box em { font-style: normal; letter-spacing: .08em; color: var(--fg-dark); }
+.bm-row:hover .bm-box { color: var(--bright); background: var(--bg-dark); }
+.bm-box.on .bm-t { color: var(--accent); }
