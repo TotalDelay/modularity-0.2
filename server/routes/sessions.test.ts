@@ -69,6 +69,7 @@ test("a whole chat: create, send, the events stream the text, load shows the ans
   assert.deepEqual(one.body.call.pieces[0].source, { id: setup.context, label: "Rules" });
   assert.deepEqual(one.body.call.messages, { count: 1, lastParts: 1 });
   assert.deepEqual(one.body.call.outcome, { kind: "done", reason: "end" });
+  assert.deepEqual(one.body.call.routePieces, []);
 
   assert.equal((await call(app.url, "GET", `/sessions/${id}/calls/2`)).status, 404);
   assert.equal((await call(app.url, "GET", `/sessions/${id}/calls/zero`)).status, 400);
@@ -214,4 +215,35 @@ test("an agent whose provider is not registered ends in a plain error, and the f
   assert.equal(session.state, "error");
   assert.match(session.error, /provider "fake", which this app does not know/);
   assert.deepEqual((await call(app.url, "GET", "/providers")).body.providers.map((p: { id: string }) => p.id), ["claude", "gemini"]);
+});
+
+test("the usage-limit wait over HTTP: the wish at creation, changing it, carrying on now", async (t) => {
+  const resetAt = Date.now() + 3_600_000;
+  const app = await startTestApp(t, { fakeProvider: { answer: [{ type: "error", message: "Usage limit reached", retryable: false, usageLimit: { resetAt } }] } });
+  const setup = await makeChatSetup(app.url, "Be brief.\n");
+  const created = await call(app.url, "POST", "/sessions", { environmentId: setup.environment, agentModuleId: setup.agent, carryOnAtReset: false });
+  const id = created.body.session.id as string;
+  assert.equal(created.body.session.carryOnAtReset, false);
+  assert.equal((await call(app.url, "POST", "/sessions", { environmentId: setup.environment, agentModuleId: setup.agent, carryOnAtReset: "no" })).status, 400);
+
+  const events = await readEvents(`${app.url}/events?session=${id}`);
+  t.after(() => events.close());
+  await call(app.url, "POST", `/sessions/${id}/messages`, { text: "Hi" });
+  const limit = await events.next((e) => e.type === "turn.limit");
+  assert.equal(limit.until, resetAt);
+  assert.equal(limit.carryOnAt, null);
+  assert.equal((await call(app.url, "GET", `/sessions/${id}`)).body.session.state, "waiting_reset");
+
+  const wish = await call(app.url, "PUT", `/sessions/${id}/carry-on-at-reset`, { carryOnAtReset: true });
+  assert.equal(wish.status, 200);
+  assert.equal(wish.body.session.carryOnAtReset, true);
+  assert.equal(wish.body.session.limit.carryOnAt, resetAt + 30_000);
+  assert.equal((await call(app.url, "PUT", `/sessions/${id}/carry-on-at-reset`, { carryOnAtReset: 1 })).status, 400);
+
+  const carried = await call(app.url, "POST", `/sessions/${id}/carry-on`);
+  assert.equal(carried.status, 200);
+  assert.equal((await events.next((e) => e.type === "turn.carryOn")).why, "user");
+  await events.next((e) => e.type === "turn.limit" && (e.at as number) >= (carried.body.session.updatedAt as number));
+  await call(app.url, "POST", `/sessions/${id}/stop`);
+  assert.equal((await call(app.url, "POST", `/sessions/${id}/carry-on`)).status, 409);
 });

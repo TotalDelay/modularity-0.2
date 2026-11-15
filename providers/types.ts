@@ -1,7 +1,11 @@
 // The one interface every provider implements. Provider-neutral: nothing here belongs to one provider.
 // Rules every provider follows:
 // - Pieces are sent in exactly the given order; the provider adds no text of its own.
-// - Nothing reaches the model that is not a piece, a message or a tool definition.
+// - Nothing reaches the model that is not a piece, a message or a tool definition, except text a sign-in
+//   route requires before the pieces, which the provider reports with a routePieces event before the request goes out.
+// - Usage has one meaning for every provider (see UsageEvent).
+// - Parts another provider made (their provider field names another one) are sent in a form this provider
+//   accepts: never with the other provider's signature or ids where they would be refused.
 // - send() does not throw for a failed request: it yields an error event instead.
 // - Every stream ends with exactly one done or error event, and nothing comes after it.
 // - When the signal aborts, the stream ends with done { reason: "stopped" }.
@@ -80,7 +84,14 @@ export type ThinkingEvent = { type: "thinking"; text: string; signature?: string
 /** One complete tool call (the provider gathers the arguments before yielding it). */
 export type ToolCallEvent = { type: "toolCall"; id: string; name: string; input: JsonObject; signature?: string };
 
-/** Token counts for this request so far; a later usage event replaces an earlier one. */
+/**
+ * Token counts for this request so far; a later usage event replaces an earlier one. The same meaning for every
+ * provider, so counts can be added across providers:
+ * - input: input tokens neither read from the cache nor written to it (charged at the plain input price);
+ * - cacheRead: input tokens read from the cache; cacheWrite: input tokens written to the cache (0 where the
+ *   provider does not report writes); input + cacheRead + cacheWrite is the whole input of the request;
+ * - output: every token the model produced, thinking included.
+ */
 export type UsageEvent = { type: "usage"; input: number; cacheRead: number; cacheWrite: number; output: number };
 
 /** Why an answer ended normally. */
@@ -92,16 +103,40 @@ export type RefusalDetails = { category?: string; explanation?: string; raw: str
 /** The answer ended; always the last event unless an error came instead. refusal may come with reason "refused". */
 export type DoneEvent = { type: "done"; reason: DoneReason; refusal?: RefusalDetails };
 
-/** The request failed; message is shown to the user, retryable says whether trying again may help. */
-export type ErrorEvent = { type: "error"; message: string; retryable: boolean };
+/**
+ * The account's usage window is used up: a hard limit, not a short rate limit, so trying again before it opens
+ * only burns calls. resetAt is when it opens again (ms since 1970), when the provider said.
+ */
+export type UsageLimit = { resetAt?: number };
+
+/**
+ * The request failed; message is shown to the user, retryable says whether trying again soon may help.
+ * usageLimit is set (and retryable false) when the failure is the usage-window limit.
+ */
+export type ErrorEvent = { type: "error"; message: string; retryable: boolean; usageLimit?: UsageLimit };
+
+/**
+ * The text the sign-in route itself puts before the pieces in this request, as pieces labelled with the route.
+ * Sent before the request goes out; a later one replaces an earlier one (the request was made again).
+ * A provider whose route adds nothing never sends it.
+ */
+export type RoutePiecesEvent = { type: "routePieces"; pieces: Piece[] };
 
 /** Anything a provider stream yields. */
-export type ProviderEvent = TextEvent | ThinkingEvent | ToolCallEvent | UsageEvent | DoneEvent | ErrorEvent;
+export type ProviderEvent = TextEvent | ThinkingEvent | ToolCallEvent | UsageEvent | RoutePiecesEvent | DoneEvent | ErrorEvent;
+
+/**
+ * The largest picture a provider takes: no side over maxSide pixels, no file over maxBytes bytes (the file itself,
+ * before any encoding for the request). Core fits every picture to these before each call.
+ */
+export type ImageLimits = { maxSide: number; maxBytes: number };
 
 /** A connection to one model maker. */
 export type Provider = {
   id: string;
   label: string;
+  /** The picture limits; without them core uses the strictest it knows. */
+  imageLimits?: ImageLimits;
   models(): Promise<ModelInfo[]>;
   send(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
 };

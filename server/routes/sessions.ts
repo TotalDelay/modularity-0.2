@@ -40,6 +40,7 @@ export function registerSessionRoutes(router: Router, { sessions }: { sessions: 
       environmentId: text(input.environmentId, "environmentId"),
       agentModuleId: text(input.agentModuleId, "agentModuleId"),
       ...(input.title === undefined ? {} : { title: text(input.title, "title") }),
+      ...(input.carryOnAtReset === undefined ? {} : { carryOnAtReset: input.carryOnAtReset as boolean }),
     });
     return withStatus(201, { session });
   });
@@ -68,6 +69,13 @@ export function registerSessionRoutes(router: Router, { sessions }: { sessions: 
   router.add("POST", "/sessions/:id/send-now", async ({ params }) => {
     await sessions.sendNow(params.id!);
   });
+
+  // The usage-limit wait (state waiting_reset): carry on now, or set the wish to carry on by itself after the reset.
+  router.add("POST", "/sessions/:id/carry-on", async ({ params }) => ({ session: await sessions.carryOn(params.id!) }));
+
+  router.add("PUT", "/sessions/:id/carry-on-at-reset", async ({ params, body }) => ({
+    session: await sessions.setCarryOnAtReset(params.id!, bodyObject(body).carryOnAtReset as boolean),
+  }));
 
   router.add("POST", "/sessions/:id/stop", async ({ params }) => ({ session: await sessions.stop(params.id!) }));
 

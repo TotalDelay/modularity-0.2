@@ -2,7 +2,7 @@
 // where to send, which models it offers and how it wraps the shared request; the provider does the
 // rest. Routes live in signin-official/ and signin-personal/; nothing here imports either of them.
 
-import type { ModelInfo } from "../types.ts";
+import type { ModelInfo, UsageLimit } from "../types.ts";
 import type { GeminiRequest, GeminiResponse } from "./wire.ts";
 
 /** The fetch function the provider and its routes use; tests replace it with recorded answers. */
@@ -72,11 +72,29 @@ export function errorText(body: string): string {
 
 /**
  * How long Google asks to wait before trying again, in seconds: the retry-after header, else the
- * retryDelay in the error body ("30s"). Undefined when it says nothing.
+ * retryDelay in the error body ("30s"), else "reset after 3h12m5s" in its words. Undefined when it says nothing.
  */
 export function retryAfterSeconds(headers: Headers, body: string): number | undefined {
   const header = Number(headers.get("retry-after"));
   if (Number.isFinite(header) && header > 0) return header;
   const delay = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(body)?.[1];
-  return delay === undefined ? undefined : Math.ceil(Number(delay));
+  if (delay !== undefined) return Math.ceil(Number(delay));
+  const words = /reset after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i.exec(body);
+  if (!words || (words[1] ?? words[2] ?? words[3]) === undefined) return undefined;
+  return Math.ceil(Number(words[1] ?? 0) * 3600 + Number(words[2] ?? 0) * 60 + Number(words[3] ?? 0));
+}
+
+/** Waits Google asks for above this many seconds mean a used-up quota, not a short rate limit. */
+export const longWaitSeconds = 120;
+
+/**
+ * The usage limit a 429 from Google means, or undefined for a short rate limit (waited out and tried again):
+ * Google asks to wait more than two minutes, or names a daily quota. resetAt is now plus the wait it asked for.
+ */
+export function usageLimitOf(status: number, headers: Headers, body: string, now = Date.now()): UsageLimit | undefined {
+  if (status !== 429) return undefined;
+  const wait = retryAfterSeconds(headers, body);
+  const daily = /per[ _-]?day|daily/i.test(body);
+  if (!daily && (wait === undefined || wait <= longWaitSeconds)) return undefined;
+  return wait === undefined ? {} : { resetAt: now + wait * 1000 };
 }

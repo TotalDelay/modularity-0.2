@@ -159,3 +159,56 @@ test("more than 4 pins is refused with a message, never dropped", async () => {
     /Claude takes at most 4 cache pins in one request; this one has 5\. Remove 1\./,
   );
 });
+
+test("parts another provider made: thinking left out, tool calls and results as text, pictures kept", async () => {
+  const body = await buildBody(plainRequest({
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Look" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", text: "Gemini's notes", signature: "google:abc", provider: "gemini" },
+          { type: "toolCall", id: "fc_1", name: "shot", input: {}, signature: "google:def", provider: "gemini" },
+          { type: "toolCall", id: "fc_2", name: "run", input: { command: "x" }, provider: "gemini" },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "toolResult", callId: "fc_1", content: [{ type: "text", text: "a picture" }, { type: "image", path: "/pics/s.png", mediaType: "image/png" }] },
+          { type: "toolResult", callId: "fc_2", content: [{ type: "text", text: "no such command" }], isError: true },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", text: "Mine", signature: "claude-sig", provider: "claude" },
+          { type: "toolCall", id: "toolu_9", name: "run", input: {}, provider: "claude" },
+        ],
+      },
+      { role: "user", content: [{ type: "toolResult", callId: "toolu_9", content: [{ type: "text", text: "ok" }] }] },
+    ],
+  }), [], undefined, readImage);
+  assert.deepEqual(body.messages.slice(1), [
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "[Called tool shot with {}]" },
+        { type: "text", text: "[Called tool run with {\"command\":\"x\"}]" },
+      ],
+    },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "[Tool shot result]: a picture" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "base64-of:/pics/s.png" } },
+        { type: "text", text: "[Tool run error]: no such command" },
+      ],
+    },
+    {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "Mine", signature: "claude-sig" }, { type: "tool_use", id: "toolu_9", name: "run", input: {} }],
+    },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_9", content: [{ type: "text", text: "ok" }] }] },
+  ]);
+});

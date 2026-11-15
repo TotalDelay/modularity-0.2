@@ -26,6 +26,8 @@ export type LiveSession = {
   /** One cancel per running tool call, by call id. */
   toolAborts: Map<string, AbortController>;
   abortReason: AbortReason | null;
+  /** Pictures known to fit, as "path|maxSide|maxBytes", so each is read only once per set of limits. */
+  fitted: Set<string>;
   writes: Promise<void>;
   writeError: unknown;
 };
@@ -33,7 +35,7 @@ export type LiveSession = {
 export function makeLive(folder: string, record: SessionJson, messages: Message[], metaLines: MetaLine[]): LiveSession {
   return {
     folder, record, messages, metaLines, turn: null, callAbort: null, wake: null, toolAborts: new Map(),
-    abortReason: null, writes: Promise.resolve(), writeError: undefined,
+    abortReason: null, fitted: new Set(), writes: Promise.resolve(), writeError: undefined,
   };
 }
 
@@ -63,7 +65,8 @@ export function summaryOf(live: LiveSession): SessionSummary {
   const r = live.record;
   return {
     id: r.id, environmentId: r.environmentId, agentModuleId: r.agentModuleId, title: r.title, titleFromUser: r.titleFromUser,
-    state: r.state, error: r.error, waiting: r.waiting ? { ...r.waiting } : null, queued: structuredClone(r.queue),
+    state: r.state, error: r.error, waiting: r.waiting ? { ...r.waiting } : null,
+    limit: r.limit ? { ...r.limit } : null, carryOnAtReset: r.carryOnAtReset, queued: structuredClone(r.queue),
     messageCount: live.messages.length, calls: r.calls, createdAt: r.createdAt, updatedAt: r.updatedAt,
   };
 }

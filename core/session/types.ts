@@ -1,15 +1,25 @@
 // The shapes of sessions, their stored files, the tools a turn is given and the events it publishes.
 
 import type {
-  CachePin, DoneReason, ImagePart, JsonObject, Message, PieceSource, RefusalDetails, TextPart, ToolDefinition,
+  CachePin, DoneReason, ImagePart, JsonObject, Message, PieceSource, RefusalDetails, TextPart, ToolDefinition, UsageLimit,
 } from "../../providers/types.ts";
 import type { AssemblyProblem, AssemblyReport, AssemblyTotals } from "../assembly/types.ts";
 
-/** idle: nothing runs. running: a turn is under way (also while it waits to try again). error: the last turn failed. */
-export type SessionState = "idle" | "running" | "error";
+/**
+ * idle: nothing runs. running: a turn is under way (also while it waits to try again). error: the last turn failed.
+ * waiting_reset: the provider's usage limit is reached; nothing runs until it carries on (see LimitWait).
+ */
+export type SessionState = "idle" | "running" | "error" | "waiting_reset";
 
 /** The turn is waiting before it tries a call again (temporary trouble). until is a time in ms. */
 export type Waiting = { reason: string; attempt: number; until: number };
+
+/**
+ * The session waits for the provider's usage limit to reset (state waiting_reset). until is the reset time in ms:
+ * from the provider ("provider") or, when it said none, an hour after the refusal ("guess"). carryOnAt is when the
+ * session carries on by itself (a little after until), or null when it waits for the user.
+ */
+export type LimitWait = { reason: string; until: number; untilFrom: "provider" | "guess"; carryOnAt: number | null };
 
 /** Who a message came from: the user typing, or the app itself (a notice, later a helper's answer). */
 export type SenderKind = "user" | "app";
@@ -29,6 +39,10 @@ export type SessionSummary = {
   /** The error text when state is "error", exactly as it should be shown. */
   error: string | null;
   waiting: Waiting | null;
+  /** Set while state is waiting_reset. */
+  limit: LimitWait | null;
+  /** The wish to carry on by itself after a usage-limit reset (default false: wait for the user). */
+  carryOnAtReset: boolean;
   /** Messages typed while the turn ran, not yet in the conversation (shown under the chat). */
   queued: QueuedMessage[];
   messageCount: number;
@@ -57,18 +71,21 @@ export type SessionView = { session: SessionSummary; messages: Message[]; meta: 
 /** What listSessions gives: the sessions it could read (newest change first) and what it could not read. */
 export type SessionList = { sessions: SessionSummary[]; problems: { path: string; message: string }[] };
 
-/** Token counts of one call as the provider reported them (meaning of input differs by provider). */
+/** Token counts of one call as the provider reported them; the meaning is the same for all (UsageEvent in providers/types.ts). */
 export type CallUsage = { input: number; cacheRead: number; cacheWrite: number; output: number };
 
 /** How a model call ended. */
 export type CallOutcome =
   | { kind: "done"; reason: DoneReason; refusal?: RefusalDetails }
-  | { kind: "error"; message: string; retryable: boolean }
+  | { kind: "error"; message: string; retryable: boolean; usageLimit?: UsageLimit }
   /** Ended on purpose by the app: "now" (send now), "stop" (the user stopped), "shutdown" (the app closed). */
   | { kind: "cut"; why: "now" | "stop" | "shutdown" };
 
 /** One piece as a call file keeps it: the text is in pieces/<sha256>.txt of the session. */
 export type StoredPiece = { sha256: string; source: PieceSource; cachePin?: CachePin };
+
+/** Text the sign-in route itself put before the pieces of a call; size is its length in characters. */
+export type RoutePiece = { source: PieceSource; text: string; size: number };
 
 /** One model call, as stored in calls/<number>.json. */
 export type CallRecord = {
@@ -82,6 +99,11 @@ export type CallRecord = {
   effort: string;
   /** The pieces in the order sent. */
   pieces: StoredPiece[];
+  /**
+   * What the sign-in route itself put before the pieces (the provider's routePieces event), in the order sent;
+   * empty for routes that add nothing. With pieces, tools and messages it is exactly what was sent.
+   */
+  routePieces: RoutePiece[];
   /** The tool definitions exactly as sent. */
   tools: ToolDefinition[];
   /**
@@ -156,7 +178,12 @@ export type SessionEvent =
     usage: CallUsage | null; estimatedOutput: number; ms: number;
   }
   | { type: "turn.waiting"; session: string; at: number; reason: string; attempt: number; inMs: number; until: number; text: string }
-  | { type: "turn.error"; session: string; at: number; message: string };
+  | { type: "turn.error"; session: string; at: number; message: string }
+  | {
+    type: "turn.limit"; session: string; at: number; reason: string; until: number; untilFrom: LimitWait["untilFrom"];
+    carryOnAt: number | null; text: string;
+  }
+  | { type: "turn.carryOn"; session: string; at: number; why: "reset" | "user" };
 
 /** Where sessions publish their events (the server passes its live stream; tests collect them). */
 export type Publish = (event: SessionEvent) => void;
