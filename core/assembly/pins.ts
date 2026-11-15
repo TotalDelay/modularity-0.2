@@ -142,8 +142,8 @@ export function reportPins(pieces: readonly Piece[], wires: readonly WireReport[
     for (const pin of list) {
       if (pin.kind !== "wire" || pin.coversTokens >= rules.minimumTokens) continue;
       problem("pin-too-short", pin.wireId, rules.minimumKnown
-        ? `${capital(pinName(pin))} covers about ${pin.coversTokens} tokens; ${label} caches only from ${rules.minimumTokens} tokens on for this model, so this pin caches nothing.`
-        : `${capital(pinName(pin))} covers about ${pin.coversTokens} tokens: probably too short to be cached (${rules.minimumTokens} tokens is used as the smallest ${label} caches; the minimum of "${context.model}" is not known for sure).`,
+        ? `${capital(pinName(pin))} covers about ${plural(pin.coversTokens, "token", "tokens")}; ${label} caches only from ${rules.minimumTokens} tokens on for this model, so this pin caches nothing.`
+        : `${capital(pinName(pin))} covers about ${plural(pin.coversTokens, "token", "tokens")}: probably too short to be cached (${rules.minimumTokens} tokens is used as the smallest ${label} caches; the minimum of "${context.model}" is not known for sure).`,
         false);
     }
   }
