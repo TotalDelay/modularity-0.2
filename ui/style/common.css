@@ -22,5 +22,6 @@
 .bm-box { display: flex; align-items: center; gap: var(--space-2); height: var(--bar-line-height); padding: 0 var(--space-3); background: var(--bg-darker); border: 1px solid var(--muted);
   font-size: var(--text-label); font-weight: 600; letter-spacing: var(--label-spacing); text-transform: uppercase; color: var(--fg-light); white-space: nowrap; box-shadow: var(--shadow); }
 .bm-box em { font-style: normal; letter-spacing: .08em; color: var(--fg-dark); }
+.bm-box em.bm-code { font-family: var(--mono); font-size: var(--text-tiny); font-weight: 400; text-transform: none; letter-spacing: 0; }
 .bm-row:hover .bm-box { color: var(--bright); background: var(--bg-dark); }
 .bm-box.on .bm-t { color: var(--accent); }

@@ -37,12 +37,13 @@ export type ContextView = {
 const ROOM = 480; // empty canvas kept beyond the furthest box, so there is space to move into
 const LOAD_DELAY_MS = 30;
 
-/** focusModule: a module to point out once it is drawn (brought into view and marked for a moment). */
-export function mountContextView(main: HTMLElement, environment: Environment, options: { focusModule?: string } = {}): ContextView {
+/** focusModule: a module to point out once it is drawn (brought into view and marked for a moment);
+ *  openProviders: opens the providers' set-up (an agent on a provider that is off links there). */
+export function mountContextView(main: HTMLElement, environment: Environment, options: { focusModule?: string; openProviders?: () => void } = {}): ContextView {
   const environmentId = environment.id;
   let focusPending = options.focusModule ?? null;
   let disposed = false;
-  let data: ViewData = { environment, modules: [], wires: [], positions: {}, files: new Map(), assemblies: new Map() };
+  let data: ViewData = { environment, modules: [], wires: [], positions: {}, files: new Map(), assemblies: new Map(), routes: new Map() };
 
   const world = el("div", { class: "cx-world", "data-test": "canvas" });
   const boxLayer = el("div", { class: "cx-boxes" });
@@ -69,6 +70,7 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
     boxesMoved,
     startWire: (event, source) => dragNewWire(ctx, event, source, (id, message) => boxes.get(id)?.showError(message)),
     openWireText: showWireText,
+    openProviders: () => options.openProviders?.(),
     labelOf: (id) => data.modules.find((module) => module.id === id)?.label ?? "a missing module",
     fileCountOf: (id) => {
       const files = data.files.get(id);
@@ -257,6 +259,8 @@ export function mountContextView(main: HTMLElement, environment: Environment, op
   const CHANGES = new Set(["module.changed", "module.files.changed", "wires.changed", "layout.changed", "environment.changed"]);
   const stopListening = onLiveEvent((event) => {
     if (disposed) return;
+    // A sign-in change can change what the sign-in route puts before an agent's pieces.
+    if (event.type === "providers.changed" || event.type === "settings.changed") { reload(); return; }
     if (event.type === "reconnected" || event.type === "data.reindexed") {
       reload();
       for (const box of boxes.values()) box.body.refreshOpen?.();

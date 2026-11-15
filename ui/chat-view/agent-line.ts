@@ -1,11 +1,14 @@
 /// <reference lib="dom" />
 // The line above the chat that says which agent the session talks to: its name, provider, model and
-// effort as the agent module holds them, and whether that provider is ready. Changing them happens in
+// effort as the agent module holds them (named as the provider lists name them, the ids where a list
+// has no label), and whether that provider is ready. Changing them happens in
 // the Context logic view for now: the link switches there and points the agent out.
 import { el, setText } from "../lib/dom.ts";
 import { api, messageOf } from "../lib/api.ts";
 import { onLiveEvent } from "../live.ts";
-import type { ModuleRecord } from "../../core/storage/types.ts";
+import type { AgentSettings, ModuleRecord } from "../../core/storage/types.ts";
+import { modelList, onProviderLists, providerList } from "../lib/provider-lists.ts";
+import { agentFactsText } from "../context-view/agent-choices.ts";
 import type { ProviderStatus } from "../provider-setup/types.ts";
 
 export type AgentLine = { element: HTMLElement; show(moduleId: string): void; dispose(): void };
@@ -22,6 +25,10 @@ export function createAgentLine(actions: { showAgent(moduleId: string): void; op
 
   let moduleId: string | null = null;
   let provider = "";
+  let settings: AgentSettings | null = null;
+  function showFacts(): void {
+    if (settings) setText(facts, agentFactsText(settings, providerList(), settings.provider ? modelList(settings.provider) : null));
+  }
   let disposed = false;
   change.addEventListener("click", () => { if (moduleId) actions.showAgent(moduleId); });
   setUp.addEventListener("click", () => actions.openProviders());
@@ -36,17 +43,19 @@ export function createAgentLine(actions: { showAgent(moduleId: string): void; op
       if (module.kind !== "agent") {
         setText(name, module.label);
         setText(facts, "is not an agent module");
+        settings = null;
         return;
       }
-      const settings = module.settings;
+      settings = module.settings;
       setText(name, module.label);
-      setText(facts, `${settings.provider || "no provider"} · ${settings.model || "no model"} · effort ${settings.effort || "(none)"}`);
+      showFacts();
       provider = settings.provider;
       await loadProvider(mine);
     } catch (error) {
       if (disposed || mine !== reading) return;
       setText(name, "");
       setText(facts, "");
+      settings = null;
       showProblem(`The agent could not be read: ${messageOf(error)}`, false);
     }
   }
@@ -75,6 +84,8 @@ export function createAgentLine(actions: { showAgent(moduleId: string): void; op
     if (event.type === "providers.changed" || event.type === "settings.changed") void loadProvider(reading);
   });
 
+  const stopLists = onProviderLists(() => { if (!disposed) showFacts(); });
+
   return {
     element,
     show(id) {
@@ -85,6 +96,7 @@ export function createAgentLine(actions: { showAgent(moduleId: string): void; op
     dispose() {
       disposed = true;
       stop();
+      stopLists();
     },
   };
 }

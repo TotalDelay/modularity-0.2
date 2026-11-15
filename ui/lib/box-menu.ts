@@ -10,6 +10,8 @@ export type MenuItem = {
   label: string;
   /** Short grey fact after the label (a count, a state). */
   hint?: string;
+  /** The hint is a code (an id): shown exactly as written, in the mono type. */
+  code?: boolean;
   /** The chosen option, shown in the accent colour. */
   on?: boolean;
   pick(): void;
@@ -29,7 +31,7 @@ export function boxMenu(anchor: HTMLElement, items: MenuItem[]): void {
   const root = el("div", { class: "boxmenu" }, column);
   for (const item of items) {
     const box = el("span", { class: `bm-box${item.on ? " on" : ""}` }, el("span", { class: "bm-t" }, item.label),
-      item.hint !== undefined ? el("em", {}, item.hint) : null);
+      item.hint !== undefined ? el("em", item.code ? { class: "bm-code" } : {}, item.hint) : null);
     const row = el("div", { class: "bm-row", role: "menuitem", "data-label": item.label }, box);
     row.addEventListener("click", (event) => {
       event.stopPropagation();
