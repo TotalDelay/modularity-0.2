@@ -42,7 +42,10 @@ export function createContextBody(ctx: ViewContext, moduleId: string, box: { sho
     setText(toggle, next ? "Close" : "Open");
     setClass(element.closest(".cx-box") ?? element, "cx-open", next);
     ctx.boxesMoved();
+    if (next) showWhole();
   }
+  /** Scrolls the canvas so the grown box is in view. */
+  const showWhole = () => requestAnimationFrame(() => (element.closest(".cx-box") ?? element).scrollIntoView({ block: "nearest", inline: "nearest" }));
   toggle.addEventListener("click", () => { void setOpen(!isOpen); });
   summary.addEventListener("click", () => { void setOpen(true); });
 
@@ -149,6 +152,7 @@ export function createContextBody(ctx: ViewContext, moduleId: string, box: { sho
     setClass(element.closest(".cx-box") ?? element, "cx-editing", true);
     drawRows();
     ctx.boxesMoved();
+    showWhole();
   }
   function closeEditor(): void {
     editor?.dispose();
@@ -179,6 +183,8 @@ export function createContextBody(ctx: ViewContext, moduleId: string, box: { sho
     confirmLeave: async () => (editor ? await editor.confirmLeave() : true),
     dispose: () => editor?.dispose(),
     anchorFor(delivers: Delivery) {
+      // A whole-module wire starts where it is dragged from; a file's or lines' wire at its file row while open.
+      if (delivers.kind === "whole") return port;
       if (!isOpen) return null;
       const path = delivers.kind === "files" && delivers.files.length === 1 ? delivers.files[0] : delivers.kind === "lines" ? delivers.file : null;
       return path ? rows.get(path)?.row ?? null : null;

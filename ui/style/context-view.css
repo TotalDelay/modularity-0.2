@@ -9,6 +9,7 @@
 .cx-wires-new { z-index: 9; width: 100%; height: 100%; }
 .cx-wire { fill: none; stroke: var(--fg-dark); stroke-width: 1.5; }
 .cx-wire.cx-bad { stroke: var(--red); }
+.cx-wire.cx-lit { stroke: var(--accent); stroke-width: 2; }
 .cx-wire-new { stroke: var(--accent); stroke-dasharray: 5 4; }
 .cx-labels, .cx-boxes { position: absolute; inset: 0; pointer-events: none; }
 .cx-labels { z-index: 2; }
@@ -21,7 +22,7 @@
   background: var(--bg-darker); border: 1px solid var(--red); color: var(--red); font-size: var(--text-small); }
 
 /* the + that makes modules */
-.cx-adder { position: absolute; z-index: 4; display: flex; align-items: flex-start; gap: var(--space-2); }
+.cx-adder { position: absolute; z-index: 2; display: flex; align-items: flex-start; gap: var(--space-2); }
 .cx-add { width: var(--space-6); height: var(--space-6); display: grid; place-items: center; border: 1px solid var(--fg-dark); background: var(--bg-darker);
   color: var(--fg-light); font-size: var(--text-title); line-height: 1; }
 .cx-add:hover, .cx-add.on { color: var(--bg-darker); background: var(--accent); border-color: var(--accent); }
@@ -104,6 +105,7 @@
 .cx-ed-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--accent) 7%, var(--bg-darker)); color: var(--bright); font-size: var(--text-small); }
 .cx-ed-note > span { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+.cx-ed-note-acts { display: flex; gap: var(--space-1); flex: none; }
 .cx-ed-note .ui-btn { height: var(--button-small); padding: 0 var(--space-2); }
 .cx-ed-frame { position: relative; display: flex; height: var(--editor-height); background: var(--bg-darker); }
 .cx-ed-gutter { flex: none; min-width: var(--gutter-width); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); overflow: hidden; white-space: pre; text-align: right; user-select: none;
@@ -124,9 +126,11 @@
 .cx-field-input:focus { border-color: var(--fg-dark); }
 .cx-field-input::placeholder { color: var(--fg-dark); font-family: var(--sans); font-size: var(--text-tiny); }
 .cx-field-error { padding: 0 var(--space-3) var(--space-2); color: var(--red); font-size: var(--text-small); }
-.cx-gets-line { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3) var(--space-3); }
+.cx-gets-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3) var(--space-3); }
 .cx-gets-toggle { height: var(--field-height); padding: 0 var(--space-2); flex: none; }
 .cx-gets-facts { display: flex; flex-direction: column; min-width: 0; font-family: var(--mono); font-size: var(--text-tiny); line-height: 1.4; color: var(--fg-light); }
+.cx-gets-facts > * { white-space: nowrap; }
+.cx-gets-total:empty, .cx-gets-problems:empty { display: none; }
 .cx-gets-problems { color: var(--red); }
 
 /* "What it gets" */

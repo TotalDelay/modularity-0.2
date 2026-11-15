@@ -85,6 +85,10 @@ The compiler settings are in `deno.json` (`strict`, `noUncheckedIndexedAccess`, 
   (1-based, both ends included); `position` is its place (0 = first) among the wires into the same target in
   that environment (`wire-order.ts`). Wires name modules by id only; for now both ends must be in the
   environment the wire is drawn in (one check in `addWire`, the file format does not need it).
+- `layout.ts`: where modules sit on a view's canvas, `<env-folder>/layout-context.json` `{ format, positions: { <module id>:
+  { x, y } } }` (a view's layout is not the module, so not in module.json). Reading ignores ids that are no longer
+  modules and gives missing ones a free place (`placeModules`, not written until moved); writing merges and drops
+  gone ids. Routes in `server/routes/layout.ts` (writes one at a time; a rename meanwhile is retried once).
 
 ## Server, page shell and os doors (job server-shell)
 
@@ -126,9 +130,37 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
 - `ui/ui.test.ts` checks that every ui file strips and its imports exist; `server/static.ts` exports `stripTypes`.
 - `ui/index.html` loads `style/theme.css` (shared style variables: colours, type, spacing, from the old
   app; views use the variables, never their own numbers), `style/shell.css` (frame), then `main.ts`.
-- The frame (`ui/main.ts`): `header.bars` (bar lines: `.bar-line` with `.zone.left|centre|right`; none yet)
+- The frame (`ui/main.ts`): `header.bars` (bar lines: `.bar-line` with `.zone.left|centre|right`)
   above `main.main` (where a view is drawn; empty shows the grid). `ui/connection-sign.ts` is the small
   Live / Not connected sign in the bottom-right corner.
+- A page folder must not share its first address part with a route (`/environments/...` is a route, so the
+  environment picker lives in `ui/environment-picker/`).
+- Style files: `style/theme.css` (variables only), `style/shell.css` (frame), `style/common.css` (shared `ui-`
+  buttons, fields, error lines, the box menu `bm-`; `[hidden]` always hides), one file per view with its own prefix.
+
+**The page (job context-view).**
+- `ui/main.ts` keeps the list of environments and the current one (remembered in the window's local storage),
+  shows the empty state (`environment-picker/env-empty.ts`) or the stand-in bar line (`environment-picker/env-bar.ts`,
+  marked as a stand-in until bar lines are user-built) and the Context logic view. Switching asks the view first
+  (`confirmLeave`, unsaved text is never dropped silently).
+- `ui/lib/`: `api.ts` (`api(method, address, body)`, throws `ApiError` with the server's own words), `dom.ts`
+  (`el`, `svg`, `setText`, `setClass`: no HTML strings), `box-menu.ts` (the design rules' box menu; no side lists yet).
+- `ui/context-view/` (classes `cx-`): `view.ts` holds the view of one environment: reads everything in one go
+  (`data.ts`: modules, wires, layout, file lists, each agent's assembly), newest reading wins, every live event
+  or `reconnected` reads again; drawing is kept per id (boxes, rows, wires, labels, groups) and only what differs
+  changes; a dragged box keeps its place until its stored place comes back; `dispose()` stops all drawing.
+  `module-box.ts` (frame, drag by the head, rename, menu, delete with one confirmation), `context-body.ts` (files,
+  add, the whole-module port, file rows to drag), `file-editor.ts` (editor, Ctrl+S, unsaved guard, the selected-lines
+  handle), `agent-body.ts` (provider, model, effort only), `what-it-gets.ts` (the full assembled context, reorder by
+  dragging a group), `wires.ts` + `wire-report.ts` (lines, labels that never cover each other), `wire-text.ts` (one
+  wire's exact text, remove), `wire-drag.ts` (drawing a new wire), `adder.ts` (the +), `pieces.ts` (a piece under its
+  thin source header), `logic.ts` (the plain rules, tested in node: label words, sizes, selection to lines, order).
+- `ui/testing/`: node scripts that drive a headless Chromium (not page code; `ui.test.ts` skips them).
+  `browser.ts`: `launchBrowser({ folder })` → `newPage(url)` with real pointer and key events, `waitFor`, `rect`,
+  `drag`, `shot`, and the page's console errors (`takeProblems`). Each action brings its page to the front first:
+  headless Chromium otherwise stops drawing frames now and then (rAF stops, screenshots hang).
+  `walk-context-view.ts` walks the whole first page on a test instance (temp data under `~/.cache`, free port):
+  `node ui/testing/walk-context-view.ts [--keep]` (about a minute; not part of `./check`).
 
 **os doors.** `os/<thing>.ts` picks the system's version in `os/<system>/<thing>.ts`; same exported
 functions everywhere. Now: `openPage(url)` (`os/open-page.ts`, Linux: xdg-open with the desktop's
@@ -166,6 +198,9 @@ A file path travels in the query, encoded (`?path=${encodeURIComponent("notes/pl
 | PUT    | `/environments/:id/wires/:wireId/position` | `{ position }` | `{ wires }` (into its target, in order) |
 | GET    | `/environments/:id/wires-into/:moduleId` | | `{ wires }` (into that module, in order) |
 | PUT    | `/environments/:id/wires-into/:moduleId` | `{ wires: [wireId, …] }` (every one, new order) | `{ wires }` |
+| GET    | `/environments/:id/assembly/:agentId` | | `{ pieces, report }` of `assembleContext` (404 when the agent is not in that environment) |
+| GET    | `/environments/:id/layout/context` | | `{ positions: { <module id>: { x, y } } }` (every module; missing ones get a free place) |
+| PUT    | `/environments/:id/layout/context` | `{ positions: { <module id>: { x, y } } }` (only those that moved) | `{ positions }` (complete) |
 
 Shapes are those of `core/storage/types.ts`: Environment `{ id, name, description, folder }`, module
 `{ id, environmentId, kind, label, settings, folder }`, ModuleSummary (same without settings), Wire
@@ -185,6 +220,7 @@ Live events, one after each successful change (all carry `at`; then reload what 
 | `module.changed` | `environment`, `module`, `deleted?: true`, `wires?` (ids removed with a deleted module) | create, label, settings, delete |
 | `module.files.changed` | `environment`, `module`, `path`, `deleted?: true` | write, delete of a file |
 | `wires.changed` | `environment`, `target` (the module the wires go into), `wires` (ids involved; after a reorder all of them in the new order), `deleted?: true` | add, remove, move, reorder |
+| `layout.changed` | `environment`, `view` ("context"), `modules` (ids that moved) | `PUT …/layout/context` |
 | `data.reindexed` | `problems` (how many) | `POST /reindex`: anything may have changed, reload all |
 
 **Server tests** use temp data folders and port 0; `server/testing.ts` has `readEvents(url)`, `waitUntil`,

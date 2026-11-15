@@ -143,3 +143,27 @@ export function wireNamesFile(delivery: Delivery, path: string): boolean {
   if (delivery.kind === "lines") return delivery.file === path;
   return false;
 }
+
+/**
+ * Places for wire labels (given as middles with sizes, in order from the top): each keeps its own
+ * middle unless it would cover one placed before it; then it slides down just below that one.
+ */
+export function labelPlaces(labels: readonly { x: number; y: number; width: number; height: number }[], gap: number): { x: number; y: number }[] {
+  const placed: { x: number; y: number; width: number; height: number }[] = [];
+  for (const label of labels) {
+    let y = label.y;
+    for (let moved = true, rounds = 0; moved && rounds < labels.length + 1; rounds++) {
+      moved = false;
+      for (const other of placed) {
+        const besides = Math.abs(label.x - other.x) >= (label.width + other.width) / 2 + gap;
+        const apart = Math.abs(y - other.y) >= (label.height + other.height) / 2 + gap;
+        if (!besides && !apart) {
+          y = other.y + (label.height + other.height) / 2 + gap;
+          moved = true;
+        }
+      }
+    }
+    placed.push({ ...label, y });
+  }
+  return placed.map(({ x, y }) => ({ x, y }));
+}

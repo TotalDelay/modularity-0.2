@@ -9,7 +9,7 @@ import type { ViewContext } from "./context.ts";
 import type { ViewModule } from "./data.ts";
 import { isError } from "./data.ts";
 import type { BoxBody } from "./module-box.ts";
-import { count, sizeText } from "./logic.ts";
+import { count } from "./logic.ts";
 import { createWhatItGets } from "./what-it-gets.ts";
 
 const FIELDS: { key: keyof AgentSettings; label: string; hint: string }[] = [
@@ -61,8 +61,9 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
   const gets = createWhatItGets(ctx, moduleId);
   const toggle = el("button", { class: "ui-btn cx-gets-toggle", type: "button", "data-test": "what-it-gets" }, "What it gets");
   const totals = el("span", { class: "cx-gets-total" });
+  const tokens = el("span", { class: "cx-gets-total" });
   const problems = el("span", { class: "cx-gets-problems" });
-  const getsLine = el("div", { class: "cx-gets-line" }, toggle, el("span", { class: "cx-gets-facts" }, totals, problems));
+  const getsLine = el("div", { class: "cx-gets-line" }, toggle, el("span", { class: "cx-gets-facts" }, totals, tokens, problems));
   const inArea = el("div", { class: "cx-in-area" }, fields, fieldError, getsLine);
   const element = el("div", { class: "cx-body" }, inArea, gets.element);
   let open = false;
@@ -73,6 +74,7 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
     setClass(element.closest(".cx-box") ?? element, "cx-open", open);
     if (open) gets.update();
     ctx.boxesMoved();
+    if (open) requestAnimationFrame(() => (element.closest(".cx-box") ?? element).scrollIntoView({ block: "nearest", inline: "nearest" }));
   });
   gets.element.hidden = true;
 
@@ -88,11 +90,13 @@ export function createAgentBody(ctx: ViewContext, moduleId: string, box: { showE
       const assembly = ctx.data().assemblies.get(moduleId);
       if (!assembly || isError(assembly)) {
         setText(totals, assembly ? "Its context could not be assembled" : "");
+        setText(tokens, "");
         setText(problems, "");
         if (assembly) box.showError(`Its context could not be assembled: ${assembly.error}`);
       } else {
         const t = assembly.report.totals;
-        setText(totals, t.pieces === 0 ? "nothing wired in yet" : `${count(t.pieces, "piece")} · ${sizeText(t.characters, t.estimatedTokens)}`);
+        setText(totals, t.pieces === 0 ? "gets nothing yet" : `${count(t.pieces, "piece")} · ${count(t.characters, "char")}`);
+        setText(tokens, t.pieces === 0 ? "" : `${count(t.estimatedTokens, "token")} est.`);
         setText(problems, t.problems === 0 ? "" : count(t.problems, "problem"));
       }
       if (open) gets.update();

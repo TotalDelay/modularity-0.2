@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  deleteFileText, deleteModuleText, deliveryText, dropIndex, editorLineCount, moveInOrder, pieceSourceText,
+  deleteFileText, deleteModuleText, labelPlaces, deliveryText, dropIndex, editorLineCount, moveInOrder, pieceSourceText,
   selectionLines, sizeText, snapPoint, spreadAlong, wireCurve, wireLine, wireNamesFile, wireSize,
 } from "./logic.ts";
 import type { WireReport } from "../../core/assembly/types.ts";
@@ -84,4 +84,14 @@ test("the confirmations name the wires that go or break", () => {
   assert.equal(wireNamesFile({ kind: "files", files: ["plan.md"] }, "plan.md"), true);
   assert.equal(wireNamesFile({ kind: "lines", file: "plan.md", from: 1, to: 2 }, "plan.md"), true);
   assert.equal(wireNamesFile({ kind: "whole" }, "plan.md"), false);
+});
+
+test("wire labels never cover each other", () => {
+  const box = { width: 100, height: 30 };
+  // Two labels on almost the same spot: the second slides below the first.
+  assert.deepEqual(labelPlaces([{ x: 0, y: 0, ...box }, { x: 10, y: 5, ...box }], 4), [{ x: 0, y: 0 }, { x: 10, y: 34 }]);
+  // Side by side, far enough apart: both stay.
+  assert.deepEqual(labelPlaces([{ x: 0, y: 0, ...box }, { x: 200, y: 0, ...box }], 4), [{ x: 0, y: 0 }, { x: 200, y: 0 }]);
+  // A third one that would land on the moved second goes below that one too.
+  assert.deepEqual(labelPlaces([{ x: 0, y: 0, ...box }, { x: 0, y: 2, ...box }, { x: 0, y: 30, ...box }], 4).map((p) => p.y), [0, 34, 68]);
 });

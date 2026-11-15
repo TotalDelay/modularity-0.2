@@ -8,7 +8,9 @@ import type { Wire } from "../../core/storage/types.ts";
 import type { ViewContext } from "./context.ts";
 import { rectInWorld } from "./context.ts";
 import type { ModuleBox } from "./module-box.ts";
-import { spreadAlong, wireCurve } from "./logic.ts";
+import { labelPlaces, spreadAlong, wireCurve } from "./logic.ts";
+
+const LABEL_GAP = 4;
 import { wireLabel } from "./wire-report.ts";
 
 export type WireLayer = {
@@ -24,7 +26,11 @@ type Edge = { left: number; top: number; right: number; bottom: number };
 export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>): WireLayer {
   const lines = svg("svg", { class: "cx-wires" });
   const labels = el("div", { class: "cx-labels" });
-  const drawn = new Map<string, { path: SVGPathElement; label: HTMLElement; what: HTMLElement; detail: HTMLElement; middle: { x: number; y: number } }>();
+  const drawn = new Map<string, {
+    path: SVGPathElement; label: HTMLElement; what: HTMLElement; detail: HTMLElement;
+    /** The middle of the wire, and where its label's middle ended up. */
+    middle: { x: number; y: number }; place: { x: number; y: number };
+  }>();
 
   function edgeOf(box: ModuleBox): Edge {
     const e = box.element;
@@ -37,9 +43,12 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
     const detail = el("span", { class: "cx-wl-detail" });
     const label = el("button", { class: "cx-wire-label", type: "button", "data-wire": wire.id, title: "Show exactly what this wire delivers" }, what, detail);
     label.addEventListener("click", () => ctx.openWireText(wire.id));
+    // Hovering a label lights up its line, so a label that slid aside is still clearly its wire's.
+    label.addEventListener("pointerenter", () => path.classList.add("cx-lit"));
+    label.addEventListener("pointerleave", () => path.classList.remove("cx-lit"));
     lines.append(path);
     labels.append(label);
-    const entry = { path, label, what, detail, middle: { x: 0, y: 0 } };
+    const entry = { path, label, what, detail, middle: { x: 0, y: 0 }, place: { x: 0, y: 0 } };
     drawn.set(wire.id, entry);
     return entry;
   }
@@ -93,10 +102,6 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
       const curve = wireCurve(sx, sy, tx, ty);
       if (entry.path.getAttribute("d") !== curve.d) entry.path.setAttribute("d", curve.d);
       entry.middle = curve.middle;
-      const left = `${curve.middle.x}px`;
-      const top = `${curve.middle.y}px`;
-      if (entry.label.style.left !== left) entry.label.style.left = left;
-      if (entry.label.style.top !== top) entry.label.style.top = top;
 
       const words = wireLabel(data, wire, ctx.fileCountOf);
       setText(entry.what, words.what);
@@ -107,10 +112,26 @@ export function createWireLayer(ctx: ViewContext, boxes: Map<string, ModuleBox>)
     for (const [id, entry] of drawn) {
       if (!seen.has(id)) { entry.path.remove(); entry.label.remove(); drawn.delete(id); }
     }
+    placeLabels();
+  }
+
+  /** Each label sits on its wire's middle; one that would cover another slides down below it. */
+  function placeLabels(): void {
+    const entries = [...drawn.values()].map((entry) => ({ entry, width: entry.label.offsetWidth, height: entry.label.offsetHeight }))
+      .sort((a, b) => a.entry.middle.y - b.entry.middle.y || a.entry.middle.x - b.entry.middle.x);
+    const placed = labelPlaces(entries.map(({ entry, width, height }) => ({ x: entry.middle.x, y: entry.middle.y, width, height })), LABEL_GAP);
+    entries.forEach(({ entry }, index) => {
+      const place = placed[index]!;
+      entry.place = place;
+      const left = `${place.x}px`;
+      const top = `${place.y}px`;
+      if (entry.label.style.left !== left) entry.label.style.left = left;
+      if (entry.label.style.top !== top) entry.label.style.top = top;
+    });
   }
 
   return {
     lines, labels, draw,
-    labelPlace: (wireId) => drawn.get(wireId)?.middle ?? null,
+    labelPlace: (wireId) => drawn.get(wireId)?.place ?? null,
   };
 }

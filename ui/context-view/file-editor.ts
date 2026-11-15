@@ -30,6 +30,7 @@ export function createFileEditor(ctx: ViewContext, moduleId: string, path: strin
   /** The text of a save on its way: its own live event must not look like a change from elsewhere. */
   let savingText: string | null = null;
   let gone = false;
+  let seenListed = false;
   let disposed = false;
   const live = () => !disposed && !ctx.disposed();
 
@@ -49,7 +50,7 @@ export function createFileEditor(ctx: ViewContext, moduleId: string, path: strin
   const isDirty = () => saved !== null && area.value !== saved;
 
   function showNote(text: string, buttons: HTMLElement[] = []): void {
-    note.replaceChildren(el("span", {}, text), ...buttons);
+    note.replaceChildren(el("span", {}, text), ...(buttons.length ? [el("span", { class: "cx-ed-note-acts" }, ...buttons)] : []));
     note.hidden = false;
     ctx.boxesMoved();
   }
@@ -245,7 +246,10 @@ export function createFileEditor(ctx: ViewContext, moduleId: string, path: strin
     confirmLeave,
     changedElsewhere: (deleted) => { void changedElsewhere(deleted); },
     listed(present) {
-      if (!present && !gone && saved !== null) void changedElsewhere(true);
+      // Only a file seen in the list before can go missing from it (a reading from just before the
+      // file was made does not count).
+      if (present) seenListed = true;
+      else if (seenListed && !gone && saved !== null) void changedElsewhere(true);
     },
     dispose() {
       disposed = true;

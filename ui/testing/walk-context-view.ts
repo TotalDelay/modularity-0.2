@@ -264,6 +264,7 @@ try {
     await a.click("[data-test=close-file]");
     await a.waitFor("/has unsaved changes/.test(document.querySelector('.cx-ed-note')?.textContent ?? '')", "the question about unsaved changes");
     assert.ok(await a.eval("Boolean(document.querySelector('.cx-editor'))"), "the editor is still open");
+    await a.shot(path.join(shots, "unsaved-question.png"));
     await a.click("[data-test=discard]");
     await a.waitFor("!document.querySelector('.cx-editor')", "the editor to close");
     assert.equal((await call("GET", `/modules/${notes}/file?path=plan.md`)).text, plan);
@@ -285,16 +286,47 @@ try {
     await b.waitFor(`!document.querySelector('[data-module=${scratch}]')`, "Scratch to go on page B");
   });
 
+  await step("remove a wire from its exact text", async () => {
+    const { wires } = await call("GET", `/environments/${environmentId}/wires-into/${writer}`);
+    const broken = wires.find((wire: { delivers: { kind: string } }) => wire.delivers.kind === "files");
+    await a.click(`.cx-wire-label[data-wire=${broken.id}]`);
+    await a.waitFor("document.querySelector('[data-test=wire-text]')", "the wire's text");
+    assert.match(await text(a, "[data-test=wire-text] .cx-wt-problems"), /has no file "rules\/basics\.md" any more/);
+    await a.shot(path.join(shots, "wire-text-with-problem.png"));
+    await a.click("[data-test=remove-wire]");
+    await a.waitFor("document.querySelectorAll('.cx-wire-label').length === 2 && !document.querySelector('[data-test=wire-text]')", "the wire to go");
+    assert.equal((await call("GET", `/environments/${environmentId}/wires-into/${writer}`)).wires.length, 2);
+    await b.waitFor("document.querySelectorAll('.cx-wire-label').length === 2", "page B to drop the wire");
+  });
+
+  await step("make another environment from the bar and switch back", async () => {
+    await a.click("[data-test=environment-button]");
+    await a.waitFor("document.querySelector('.bm-row[data-label=\"New environment\"]')", "the environment menu");
+    await a.shot(path.join(shots, "environment-menu.png"));
+    await a.click('.bm-row[data-label="New environment"]');
+    await a.waitFor("document.activeElement?.dataset.test === 'new-environment-name'", "the name field in the bar");
+    await a.type("Research");
+    await a.key("Enter");
+    await a.waitFor("document.querySelector('.eb-name')?.textContent === 'Research' && !document.querySelector('.cx-hint').hidden", "the new, empty environment");
+    await a.shot(path.join(shots, "new-environment.png"));
+    await a.click("[data-test=environment-button]");
+    await a.click(".bm-row[data-label=Writing]");
+    await a.waitFor(`document.querySelector('.eb-name')?.textContent === 'Writing' && document.querySelector('[data-module=${writer}]')`, "Writing again");
+  });
+
   await step("after the connection comes back, the page reads everything again", async () => {
     await stopServer();
     await a.waitFor("document.querySelector('.live-sign')?.dataset.state === 'lost'", "the page to see the connection drop");
     // A change made while the page was not connected (by hand, in the files).
-    const { environments } = await (async () => ({ environments: fs.readdirSync(path.join(dataDir, "environments")) }))();
-    const modulesFolder = path.join(dataDir, "environments", environments[0]!, "modules");
-    for (const name of fs.readdirSync(modulesFolder)) {
-      const file = path.join(modulesFolder, name, "module.json");
-      const record = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (record.id === writer) fs.writeFileSync(file, JSON.stringify({ ...record, label: "Writer two" }, null, 2) + "\n");
+    const environmentsFolder = path.join(dataDir, "environments");
+    for (const environment of fs.readdirSync(environmentsFolder)) {
+      const modulesFolder = path.join(environmentsFolder, environment, "modules");
+      if (!fs.existsSync(modulesFolder)) continue;
+      for (const name of fs.readdirSync(modulesFolder)) {
+        const file = path.join(modulesFolder, name, "module.json");
+        const record = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (record.id === writer) fs.writeFileSync(file, JSON.stringify({ ...record, label: "Writer two" }, null, 2) + "\n");
+      }
     }
     await startServer(port);
     await a.waitFor(`document.querySelector('[data-module=${writer}] .cx-title').textContent === 'Writer two'`, "page A to read again", 15_000);
