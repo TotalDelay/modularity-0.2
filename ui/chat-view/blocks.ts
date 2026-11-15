@@ -6,12 +6,15 @@ import { el } from "../lib/dom.ts";
 import { markdownElement } from "../lib/markdown.ts";
 import type { Message, MessagePart } from "../../providers/types.ts";
 import type { ChatBlock, ToolRun } from "./logic.ts";
-import { outcomeText, secondsLeft, senderLabel, timeText } from "./logic.ts";
+import { durationText, outcomeText, secondsLeft, senderLabel, timeText } from "./logic.ts";
 
 export type BlockActions = {
   sessionId: string;
   sendNow(): void;
   cancelTool(callId: string): void;
+  /** Ends the usage-limit wait now. */
+  carryOn(): void;
+  setCarryOnAtReset(on: boolean): void;
 };
 
 /** A block's content and, for blocks that count time, what updates it each second. */
@@ -137,11 +140,30 @@ export function blockContent(block: ChatBlock, actions: BlockActions, tools: Too
       const now = el("button", { class: "ui-btn ch-small", type: "button" }, "Try now");
       now.addEventListener("click", () => actions.sendNow());
       const body = el("div", { class: "ch-body ch-notice ch-notice-wait", "data-test": "waiting" },
-        el("div", { class: "ch-notice-line" }, el("span", {}, "Trying again in "), left, el("span", {}, ` (attempt ${block.attempt + 1}).`), now),
+        el("div", { class: "ch-notice-line" }, el("span", {}, "Trying again in ", left, ` (attempt ${block.attempt + 1}).`), now),
         el("div", { class: "ch-notice-text" }, block.reason));
       return {
         gutter: gutter("Waiting", undefined, "wait"), body,
         tick(time) { left.textContent = `${secondsLeft(block.until, time)} s`; },
+      };
+    }
+    case "limit": {
+      const { limit } = block;
+      const left = el("b", { class: "ch-wait-left" });
+      const carryOn = el("button", { class: "ui-btn ch-small", type: "button", "data-test": "carry-on" }, "Carry on now");
+      carryOn.addEventListener("click", () => actions.carryOn());
+      const by = el("button", { class: `ch-switch${block.carryOnAtReset ? " on" : ""}`, type: "button", "data-test": "carry-on-at-reset" },
+        "Carry on by itself after the reset", el("em", {}, block.carryOnAtReset ? "On" : "Off"));
+      by.addEventListener("click", () => actions.setCarryOnAtReset(!block.carryOnAtReset));
+      const resets = `${timeText(limit.until, Date.now())}${limit.untilFrom === "guess" ? " (a guess: the provider named no time)" : ""}`;
+      const body = el("div", { class: "ch-body ch-notice ch-notice-wait", "data-test": "limit" },
+        el("div", { class: "ch-notice-line" }, el("span", {}, "The usage limit is reached. It resets in ", left, `, at ${resets}.`), carryOn),
+        el("div", { class: "ch-notice-text" }, limit.reason),
+        el("div", { class: "ch-notice-line" }, by,
+          el("span", { class: "ch-faint" }, limit.carryOnAt ? `It carries on at ${timeText(limit.carryOnAt, Date.now())}.` : "It waits for you; words you send are queued.")));
+      return {
+        gutter: gutter("Usage limit", undefined, "wait"), body,
+        tick(time) { left.textContent = durationText(limit.until - time); },
       };
     }
     case "error":

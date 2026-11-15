@@ -13,7 +13,7 @@ import { onLiveEvent } from "../live.ts";
 import type { LiveEvent } from "../live.ts";
 import type { CallRecord, SessionSummary, SessionView } from "../../core/session/types.ts";
 import type { ChatBlock, ChatEvent } from "./logic.ts";
-import { applyEvent, applyReading, chatBlocks, emptyModel, isStreamEvent, outcomeText, shownState, usageText } from "./logic.ts";
+import { applyEvent, applyReading, chatBlocks, emptyModel, isBusy, isStreamEvent, outcomeText, shownState, usageText } from "./logic.ts";
 import { blockContent } from "./blocks.ts";
 import type { BlockContent } from "./blocks.ts";
 import { createFollower } from "./follower.ts";
@@ -109,7 +109,16 @@ export function openChat(sessionId: string, actions: ChatActions): Chat {
     sessionId,
     sendNow: () => void post(`/sessions/${sessionId}/send-now`),
     cancelTool: (callId: string) => void post(`/sessions/${sessionId}/tool-calls/${encodeURIComponent(callId)}/cancel`),
+    carryOn: () => void post(`/sessions/${sessionId}/carry-on`),
+    setCarryOnAtReset: (on: boolean) => void put(`/sessions/${sessionId}/carry-on-at-reset`, { carryOnAtReset: on }),
   };
+  async function put(address: string, body: unknown): Promise<void> {
+    try {
+      await api("PUT", address, body);
+    } catch (error) {
+      if (!disposed) composer?.showError(messageOf(error));
+    }
+  }
 
   async function send(text: string, pictures: Picture[]): Promise<void> {
     model.sending += 1;
@@ -164,10 +173,10 @@ export function openChat(sessionId: string, actions: ChatActions): Chat {
     const session = model.session;
     if (title.hidden === false) setText(title, session.title);
     const shown = shownState(model);
-    const word = session.waiting ? "Waiting" : shown === "running" ? "Working" : shown === "error" ? "Error" : "Idle";
+    const word = shown === "waiting_reset" ? "Usage limit" : session.waiting ? "Waiting" : shown === "running" ? "Working" : shown === "error" ? "Error" : "Idle";
     setText(state, word);
-    state.className = `ch-state ch-state-${session.waiting ? "waiting" : shown}`;
-    composer?.setWorking(shown === "running");
+    state.className = `ch-state ch-state-${session.waiting || shown === "waiting_reset" ? "waiting" : shown}`;
+    composer?.setWorking(isBusy(shown));
     agentLine.show(session.agentModuleId);
     actions.summaryChanged(session, model.sending > 0);
 

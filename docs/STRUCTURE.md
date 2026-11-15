@@ -206,11 +206,12 @@ asks again each load (`no-cache` + ETag). No build step, nothing installed.
   typing box; reading newest-wins, events during a reading replayed on top, stream chunks applied once), `logic.ts` (tested
   in node: how session events change the chat's model, the list of blocks and their keys, undo steps, picture tags,
   wheel step, words), `blocks.ts` (each block's content: message, call without an answer, live answer with working
-  state and running tools with Cancel, waiting countdown with Try now, error in the given words, queued with Send now),
+  state and running tools with Cancel, waiting countdown with Try now, the usage-limit wait (reset time, Carry on now,
+  the carry-on-by-itself switch), error in the given words, queued with Send now),
   `follower.ts` (U1, U2, U7, U8: follow only at the bottom, keep the first block in view, Back to bottom), `composer.ts`
   (U9–U12: twin-measured growth, own undo, draft to the app after 300 ms and to local storage at once, Enter / Shift+Enter
   / Ctrl+J, `/stop`, pictures by paste, drop or button as base64 with `[image #N]` tags), `what-was-sent.ts` (a call's
-  route pieces when the call record has `routePieces`, then its pieces under the "What it gets" piece look, tools,
+  `routePieces` first, labelled as added by the sign-in (none in older call files), then its pieces under the "What it gets" piece look, tools,
   messages sent, usage), `agent-line.ts` (agent, provider, model, effort, provider readiness; link to the Context logic view).
 - The page counts a session as working from the moment a send leaves until its answer comes back (the app may say
   "idle" for a moment first); that state never shows "Idle" in between.

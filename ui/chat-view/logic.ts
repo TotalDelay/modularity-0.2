@@ -3,7 +3,7 @@
 // session events change what the chat holds, which blocks the chat shows in which order, the typing
 // box's own undo steps, picture tags, the mouse wheel step and the words for states and numbers.
 import type { Message } from "../../providers/types.ts";
-import type { CallOutcome, CallRecord, CallUsage, MessageMeta, SessionSummary, SessionView } from "../../core/session/types.ts";
+import type { CallOutcome, CallRecord, CallUsage, LimitWait, MessageMeta, SessionState, SessionSummary, SessionView } from "../../core/session/types.ts";
 
 // ---------------------------------------------------------------- the chat's state
 
@@ -170,11 +170,16 @@ function liveFor(model: ChatModel, event: ChatEvent): LiveAnswer {
   return model.live;
 }
 
-/** The state the screen shows: while a send is on its way the session counts as working. */
-export function shownState(model: ChatModel): "idle" | "running" | "error" | "none" {
+/** The state the screen shows: while a send is on its way the session counts as working (also in a limit wait it stays waiting). */
+export function shownState(model: ChatModel): SessionState | "none" {
   if (!model.session) return "none";
-  if (model.sending > 0) return "running";
+  if (model.sending > 0 && model.session.state !== "waiting_reset") return "running";
   return model.session.state;
+}
+
+/** Sends are queued (and Stop is offered) while a turn runs or waits for the usage limit to reset. */
+export function isBusy(state: SessionState | "none"): boolean {
+  return state === "running" || state === "waiting_reset";
 }
 
 // ---------------------------------------------------------------- the blocks of the chat
@@ -186,6 +191,8 @@ export type ChatBlock =
   | { key: string; kind: "live"; live: LiveAnswer | null }
   | { key: string; kind: "waiting"; reason: string; attempt: number; until: number }
   | { key: string; kind: "error"; text: string }
+  /** The provider's usage limit is reached: the session waits for its reset. */
+  | { key: string; kind: "limit"; limit: LimitWait; carryOnAtReset: boolean }
   | { key: string; kind: "queued"; position: number; text: string; pictures: number };
 
 /** Everything the chat shows, top to bottom, each with a key that stays the same while it is the same thing. */
@@ -216,6 +223,7 @@ export function chatBlocks(model: ChatModel): ChatBlock[] {
   if (state === "running" && !(session?.waiting && !model.live)) blocks.push({ key: "live", kind: "live", live: model.live });
   if (session?.waiting) blocks.push({ key: "waiting", kind: "waiting", ...session.waiting });
   if (state === "error" && session?.error) blocks.push({ key: "error", kind: "error", text: session.error });
+  if (state === "waiting_reset" && session?.limit) blocks.push({ key: "limit", kind: "limit", limit: session.limit, carryOnAtReset: session.carryOnAtReset });
   session?.queued.forEach((queued, position) => {
     blocks.push({ key: `q${position}`, kind: "queued", position, text: queued.text, pictures: queued.images.length });
   });
@@ -257,6 +265,16 @@ export function secondsLeft(until: number, now: number): number {
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
 
+/** A time left in plain words: "45 s", "12 min", "2 h 5 min". */
+export function durationText(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+}
+
 /** "12:41" today, "3 Nov 12:41" earlier. */
 export function timeText(at: number, now: number): string {
   const date = new Date(at);
@@ -268,6 +286,7 @@ export function timeText(at: number, now: number): string {
 
 /** A session's state for the list. */
 export function stateWord(session: SessionSummary, sending: boolean): { word: string; kind: "idle" | "running" | "waiting" | "error" } {
+  if (session.state === "waiting_reset") return { word: "Usage limit", kind: "waiting" };
   if (session.waiting) return { word: "Waiting", kind: "waiting" };
   if (sending || session.state === "running") return { word: "Working", kind: "running" };
   if (session.state === "error") return { word: "Error", kind: "error" };

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyEvent, applyReading, atBottom, chatBlocks, chooseDraft, commandOf, createHistory, emptyModel, imageTag, isStreamEvent,
+  applyEvent, applyReading, atBottom, chatBlocks, chooseDraft, commandOf, createHistory, durationText, emptyModel, imageTag, isBusy, isStreamEvent,
   outcomeText, removeImageTag, senderLabel, shownState, stateWord, usageText, wheelStep,
 } from "./logic.ts";
 import type { ChatModel } from "./logic.ts";
@@ -10,7 +10,7 @@ import type { SessionSummary } from "../../core/session/types.ts";
 function summary(changes: Partial<SessionSummary> = {}): SessionSummary {
   return {
     id: "ses_1", environmentId: "env_1", agentModuleId: "mod_a", title: "Hello", titleFromUser: false, state: "idle", error: null,
-    waiting: null, queued: [], messageCount: 0, calls: 0, createdAt: 1, updatedAt: 1, ...changes,
+    waiting: null, limit: null, carryOnAtReset: false, queued: [], messageCount: 0, calls: 0, createdAt: 1, updatedAt: 1, ...changes,
   };
 }
 const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] });
@@ -173,4 +173,23 @@ test("a wheel notch becomes a share of the box, touchpad steps stay", () => {
   assert.equal(wheelStep(3, 1, 1000, 24), 80);
   assert.equal(atBottom(596, 1000, 400), true);
   assert.equal(atBottom(590, 1000, 400), false);
+});
+
+test("the usage-limit wait has its own block, counts as busy and never as working", () => {
+  const model = opened();
+  const limit = { reason: "Usage limit reached", until: 7_200_000, untilFrom: "provider" as const, carryOnAt: null };
+  applyEvent(model, { type: "session.changed", summary: summary({ state: "waiting_reset", limit, updatedAt: 2 }) });
+  model.sending = 1;
+  assert.equal(shownState(model), "waiting_reset");
+  assert.equal(isBusy(shownState(model)), true);
+  const blocks = chatBlocks(model);
+  assert.deepEqual(blocks.map((block) => block.kind), ["limit"]);
+  assert.equal(stateWord(model.session!, true).word, "Usage limit");
+});
+
+test("time left in plain words", () => {
+  assert.equal(durationText(4_200), "5 s");
+  assert.equal(durationText(12 * 60_000), "12 min");
+  assert.equal(durationText(125 * 60_000), "2 h 5 min");
+  assert.equal(durationText(120 * 60_000), "2 h");
 });

@@ -7,12 +7,11 @@ import { el } from "../lib/dom.ts";
 import { api, messageOf } from "../lib/api.ts";
 import { pieceElement } from "../context-view/pieces.ts";
 import type { PieceReport } from "../../core/assembly/types.ts";
-import type { CallView } from "../../core/session/types.ts";
+import type { CallView, RoutePiece } from "../../core/session/types.ts";
 import { num, outcomeText } from "./logic.ts";
 
-/** What a sign-in route adds before the pieces, as a call record keeps it (when the record has the field). */
-type RoutePiece = { source: { id: string; label: string } | string; text: string };
-type LoadedCall = CallView & { routePieces?: RoutePiece[] };
+/** Call files written before route pieces were kept have no routePieces: then nothing extra is shown. */
+type LoadedCall = Omit<CallView, "routePieces"> & { routePieces?: RoutePiece[] };
 
 const chars = (text: string) => [...text].length;
 
@@ -31,8 +30,7 @@ export function renderCall(call: LoadedCall, partsNow: (index: number) => number
   const pieces = el("div", { class: "ch-sent-pieces", "data-test": "sent-pieces" });
   const route = Array.isArray(call.routePieces) ? call.routePieces : [];
   route.forEach((piece, n) => {
-    const label = typeof piece.source === "string" ? piece.source : piece.source.label;
-    const element = pieceElement(`Added by the sign-in route · ${label}`, plainReport(n, piece.text), piece.text);
+    const element = pieceElement(`Added by the sign-in route · ${piece.source.label}`, plainReport(n, piece.text), piece.text);
     element.classList.add("ch-route-piece");
     element.dataset.route = "true";
     pieces.append(element);

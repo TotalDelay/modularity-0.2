@@ -58,6 +58,7 @@ const rules = "Answer briefly.\nNever invent facts.\n";
 const style = "Plain English, short sentences.\n";
 
 let sessionId = "";
+let routeText = "";
 let agentId = "";
 try {
   // ---- set-up through the routes: an agent on "fake" with a context module wired whole into it ----
@@ -349,13 +350,44 @@ try {
     const file = path.join(dataDir, "sessions", sessionId, "session.json");
     const record = JSON.parse(fs.readFileSync(file, "utf8"));
     record.title = "Changed while away";
+    // And it now waits for a usage limit to reset (made up here: the fake provider has no limit).
+    record.state = "waiting_reset";
+    record.limit = { reason: "Usage limit reached (made up by the walk)", until: Date.now() + 2 * 3600_000, untilFrom: "provider", carryOnAt: null };
     fs.writeFileSync(file, JSON.stringify(record, null, 2));
+    // And call 1 now says its sign-in route put a piece before the module pieces (made up: the fake has no route).
+    const callFile = path.join(dataDir, "sessions", sessionId, "calls", "0001.json");
+    const callRecord = JSON.parse(fs.readFileSync(callFile, "utf8"));
+    routeText = "A line the sign-in route puts first (made up by the walk).";
+    callRecord.routePieces = [{ source: { id: "signin-test", label: "Test route (required by this sign-in route)" }, text: routeText, size: routeText.length }];
+    fs.writeFileSync(callFile, JSON.stringify(callRecord, null, 2));
     await a.shot(path.join(shots, `${String(shotNumber + 1).padStart(2, "0")}a-connection-lost.png`));
     await startServer();
     for (const page of [a, b]) {
       await page.waitFor("document.querySelector('[data-test=chat-title]').textContent === 'Changed while away'", "the page to read again", 15_000);
       await page.waitFor("document.querySelector('.live-sign').dataset.state === 'live'", "live again", 10_000);
     }
+    // "What was sent" of call 1, read again, shows the route's piece first, labelled as added by the sign-in.
+    await a.click("[data-test=what-was-sent][data-call='1']");
+    await a.click("[data-test=what-was-sent][data-call='1']");
+    await a.waitFor("document.querySelector('[data-test=sent-panel][data-call=\\'1\\'] [data-route]')", "the route piece");
+    assert.deepEqual(await texts(a, "[data-test=sent-panel][data-call='1'] .cx-piece-source"),
+      ["Added by the sign-in route · Test route (required by this sign-in route)", "House rules · rules.md", "House rules · style.md"]);
+    assert.deepEqual(await texts(a, "[data-test=sent-panel][data-call='1'] .cx-piece-text"), [routeText, rules, style]);
+    await a.shot(path.join(shots, `${String(shotNumber + 1).padStart(2, "0")}b-route-piece.png`));
+    await a.click("[data-test=what-was-sent][data-call='1']");
+    // The usage-limit wait: when it resets, the switch to carry on by itself, carrying on now.
+    await a.waitFor("document.querySelector('[data-test=limit]')", "the usage-limit notice");
+    assert.match(await text(a, "[data-test=limit]"), /The usage limit is reached\. It resets in 2 h, at \d\d:\d\d\./);
+    assert.match(await text(a, "[data-test=limit]"), /Usage limit reached \(made up by the walk\)/);
+    assert.equal(await text(a, "[data-test=chat-state]"), "Usage limit");
+    assert.equal(await text(a, "[data-test=session-row].on .ch-row-state"), "Usage limit");
+    await a.click("[data-test=carry-on-at-reset]");
+    await a.waitFor("document.querySelector('[data-test=carry-on-at-reset]')?.classList.contains('on')", "carry on by itself: On");
+    assert.match(await text(a, "[data-test=limit]"), /It carries on at \d\d:\d\d\./);
+    await a.shot(path.join(shots, `${String(shotNumber + 1).padStart(2, "0")}a-usage-limit.png`));
+    await a.click("[data-test=carry-on]");
+    await idle(a, "the wait to end");
+    assert.equal(await a.eval("document.querySelector('[data-test=limit]')"), null);
     await a.click("[data-test=composer]");
     await a.type("After the reconnection");
     await a.key("Enter");
