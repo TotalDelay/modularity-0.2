@@ -179,8 +179,13 @@ test("an error inside the stream ends it with an error event", async () => {
 test("finish reasons map to done reasons", async () => {
   const cases: [object, object][] = [
     [text("x", { finishReason: "MAX_TOKENS" }), { type: "done", reason: "maxTokens" }],
-    [text("x", { finishReason: "SAFETY" }), { type: "done", reason: "refused" }],
-    [{ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } }, { type: "done", reason: "refused" }],
+    [text("x", { finishReason: "SAFETY", finishMessage: "Blocked for safety" }), {
+      type: "done", reason: "refused",
+      refusal: { category: "SAFETY", explanation: "Blocked for safety", raw: '{"finishReason":"SAFETY","finishMessage":"Blocked for safety"}' },
+    }],
+    [{ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } }, {
+      type: "done", reason: "refused", refusal: { category: "PROHIBITED_CONTENT", raw: '{"blockReason":"PROHIBITED_CONTENT"}' },
+    }],
     [text("x", { finishReason: "OTHER" }), { type: "done", reason: "end" }],
   ];
   for (const [chunk, expected] of cases) {

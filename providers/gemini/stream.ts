@@ -1,7 +1,7 @@
 // Reads Google's streamed answer (server-sent events) and turns each chunk into provider events.
 
 import { randomUUID } from "node:crypto";
-import type { DoneReason, ProviderEvent, UsageEvent } from "../types.ts";
+import type { DoneReason, ProviderEvent, RefusalDetails, UsageEvent } from "../types.ts";
 import { markSignature } from "./translate.ts";
 import type { GeminiError, GeminiPart, GeminiResponse, GeminiUsage } from "./wire.ts";
 
@@ -53,6 +53,15 @@ const refusedReasons = new Set([
 /** Finish reasons that mean the model made a tool call that could not be used. */
 const brokenCallReasons = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"]);
 
+/** Refusal details without the fields Google left out. */
+function dropEmpty(refusal: RefusalDetails): RefusalDetails {
+  return {
+    ...(refusal.category ? { category: refusal.category } : {}),
+    ...(refusal.explanation ? { explanation: refusal.explanation } : {}),
+    raw: refusal.raw,
+  };
+}
+
 /** Collects what a whole answer said, chunk by chunk, and decides how it ended. */
 export class AnswerReader {
   usage: GeminiUsage | undefined;
@@ -60,14 +69,24 @@ export class AnswerReader {
   finishReason: string | undefined;
   finishMessage: string | undefined;
   blockReason: string | undefined;
+  /** Google's own words on a refusal, passed on with done "refused". */
+  refusal: RefusalDetails | undefined;
 
   /** The events for one chunk, in the order Google sent its parts. */
   read(chunk: GeminiResponse): ProviderEvent[] {
     if (chunk.usageMetadata) this.usage = chunk.usageMetadata;
-    if (chunk.promptFeedback?.blockReason) this.blockReason = chunk.promptFeedback.blockReason;
+    const feedback = chunk.promptFeedback;
+    if (feedback?.blockReason) {
+      this.blockReason = feedback.blockReason;
+      this.refusal = { category: feedback.blockReason, explanation: feedback.blockReasonMessage, raw: JSON.stringify(feedback) };
+    }
     const candidate = chunk.candidates?.[0];
     if (candidate?.finishReason) this.finishReason = candidate.finishReason;
     if (candidate?.finishMessage) this.finishMessage = candidate.finishMessage;
+    if (candidate?.finishReason && refusedReasons.has(candidate.finishReason) && !this.blockReason) {
+      const { content: _content, ...finish } = candidate;
+      this.refusal = { category: candidate.finishReason, explanation: candidate.finishMessage, raw: JSON.stringify(finish) };
+    }
     return (candidate?.content?.parts ?? []).flatMap((part) => this.part(part));
   }
 
@@ -140,7 +159,7 @@ export class AnswerReader {
 
   /** The last event of a stream that ran to its end. */
   endEvent(): ProviderEvent {
-    if (this.blockReason) return { type: "done", reason: "refused" };
+    if (this.refusal) return { type: "done", reason: "refused", refusal: dropEmpty(this.refusal) };
     const reason = this.finishReason;
     if (reason !== undefined && brokenCallReasons.has(reason)) {
       const detail = this.finishMessage ? `: ${this.finishMessage}` : "";
@@ -150,6 +169,7 @@ export class AnswerReader {
     let done: DoneReason = this.calledTool ? "toolUse" : "end";
     if (reason === "MAX_TOKENS") done = "maxTokens";
     else if (reason !== undefined && refusedReasons.has(reason)) done = "refused";
+    if (done === "refused" && this.refusal) return { type: "done", reason: done, refusal: dropEmpty(this.refusal) };
     return { type: "done", reason: done };
   }
 }
