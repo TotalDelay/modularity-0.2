@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { baseVersion, createPersonalSignIn } from "./personal.ts";
+import { baseVersion, claudeHomeFor, createPersonalSignIn, refreshEnvironment } from "./personal.ts";
 import { createClaudeProvider } from "../claude.ts";
 import { collect, plainRequest, testFetch } from "../testing.ts";
 
@@ -13,10 +13,12 @@ const now = 1_800_000_000_000;
 const made: string[] = [];
 after(() => Promise.all(made.map((folder) => fs.rm(folder, { recursive: true, force: true }))));
 
-async function loginFile(accessToken: string, expiresAt: number): Promise<string> {
+/** A made-up login file in a temp folder, at `<temp>/<name>` (by default where Claude Code keeps it). */
+async function loginFile(accessToken: string, expiresAt: number, name = ".claude/.credentials.json"): Promise<string> {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "claude-personal-"));
   made.push(folder);
-  const file = path.join(folder, "credentials.json");
+  const file = path.join(folder, name);
+  await fs.mkdir(path.dirname(file), { recursive: true });
   await writeLogin(file, accessToken, expiresAt);
   return file;
 }
@@ -66,7 +68,7 @@ test("when Claude names a newer version, it is learned and the call is made once
 test("a token about to run out is refreshed once for requests made at the same time", async () => {
   const file = await loginFile("old-token", now + 30_000);
   let refreshes = 0;
-  const refreshLogin = async () => {
+  const refreshLogin = async (_claudeHome: string) => {
     refreshes++;
     await new Promise((resolve) => setTimeout(resolve, 10));
     await writeLogin(file, "new-token", now + 3_600_000);
@@ -80,9 +82,51 @@ test("a token about to run out is refreshed once for requests made at the same t
 test("a login that could not be refreshed, or is missing, is an error", async () => {
   const expired = await loginFile("old-token", now - 1);
   const stale = createPersonalSignIn({ loginFile: expired, refreshLogin: () => Promise.resolve(), now: () => now });
-  await assert.rejects(stale.prepare({ kind: "models" }), /has run out/);
+  await assert.rejects(stale.prepare({ kind: "models" }), (error: Error) => {
+    assert.ok(error.message.includes(expired), "the error names the file");
+    assert.match(error.message, /has run out/);
+    assert.ok(error.message.includes(`sign in with Claude Code for that account (run claude with HOME=${path.dirname(path.dirname(expired))})`));
+    return true;
+  });
   const failing = createPersonalSignIn({ loginFile: expired, refreshLogin: () => Promise.reject(new Error("Could not run Claude Code")), now: () => now });
   await assert.rejects(failing.prepare({ kind: "models" }), /Could not run Claude Code/);
   const missing = createPersonalSignIn({ loginFile: path.join(os.tmpdir(), "no-such-folder-xyz", "c.json"), refreshLogin: noRefresh });
   await assert.rejects(missing.prepare({ kind: "models" }), /No Claude Code login found/);
+});
+
+test("the refresh runs Claude Code with HOME set to the folder that holds the login's .claude folder", async () => {
+  const file = await loginFile("old-token", now + 30_000);
+  const homes: string[] = [];
+  const refreshLogin = async (claudeHome: string) => {
+    homes.push(claudeHome);
+    await writeLogin(file, "new-token", now + 3_600_000);
+  };
+  const signIn = createPersonalSignIn({ loginFile: file, refreshLogin, now: () => now });
+  const route = await signIn.prepare({ kind: "models" });
+  assert.deepEqual(homes, [path.dirname(path.dirname(file))]);
+  assert.equal(route.headers.authorization, "Bearer new-token");
+});
+
+test("the refresh environment is the app's own with HOME and TERM set", () => {
+  const env = refreshEnvironment("/made/up/home", { HOME: "/other", TERM: "xterm", PATH: "/bin", LANG: "C" });
+  assert.deepEqual(env, { HOME: "/made/up/home", TERM: "dumb", PATH: "/bin", LANG: "C" });
+});
+
+test("only a path ending in .claude/.credentials.json gives a HOME", () => {
+  assert.equal(claudeHomeFor("/a/b/.claude/.credentials.json"), "/a/b");
+  assert.equal(claudeHomeFor("/a/b/credentials.json"), null);
+  assert.equal(claudeHomeFor("/a/b/.claude/credentials.json"), null);
+  assert.equal(claudeHomeFor("/a/claude/.credentials.json"), null);
+});
+
+test("a login file named otherwise is used while fresh, and says why it cannot be refreshed", async () => {
+  const fresh = await loginFile("fresh-token", now + 3_600_000, "logins/one.json");
+  const route = await createPersonalSignIn({ loginFile: fresh, refreshLogin: noRefresh, now: () => now }).prepare({ kind: "models" });
+  assert.equal(route.headers.authorization, "Bearer fresh-token");
+  const old = await loginFile("old-token", now + 30_000, "logins/one.json");
+  const signIn = createPersonalSignIn({ loginFile: old, refreshLogin: noRefresh, now: () => now });
+  await assert.rejects(
+    signIn.prepare({ kind: "models" }),
+    (error: Error) => error.message.includes(`Claude Code can only refresh a login file named .claude/.credentials.json; this one is ${old}`),
+  );
 });
