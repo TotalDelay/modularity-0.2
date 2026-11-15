@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Runs the type check over every .ts file and then every test. Exits non-zero if either fails.
+# Both always run, so one run shows all problems.
+set -u
+cd "$(dirname "$0")"
+
+status=0
+
+echo "== type check (deno check) =="
+if ! deno check --quiet .; then
+  echo "type check FAILED"
+  status=1
+fi
+
+echo "== tests (node --test) =="
+if ! node --test; then
+  echo "tests FAILED"
+  status=1
+fi
+
+if [ "$status" -eq 0 ]; then echo "check passed"; else echo "check FAILED"; fi
+exit "$status"

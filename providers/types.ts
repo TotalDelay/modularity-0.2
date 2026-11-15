@@ -1,0 +1,93 @@
+// The one interface every provider implements. Provider-neutral: nothing here belongs to one provider.
+// Rules every provider follows:
+// - Pieces are sent in exactly the given order; the provider adds no text of its own.
+// - Nothing reaches the model that is not a piece, a message or a tool definition.
+// - send() does not throw for a failed request: it yields an error event instead.
+// - Every stream ends with exactly one done or error event, and nothing comes after it.
+// - When the signal aborts, the stream ends with done { reason: "stopped" }.
+
+/** How long the provider should keep its cache of everything up to and including a piece. */
+export type CachePin = "5m" | "1h";
+
+/** The module a piece came from, so the user can see where every word was taken from. */
+export type PieceSource = { id: string; label: string };
+
+/** One visible part of the context, sent to the model before the messages. */
+export type Piece = { text: string; source: PieceSource; cachePin?: CachePin };
+
+/** What a model can do beyond plain text. */
+export type ModelSupports = { cachePins: boolean; images: boolean; thinking: boolean };
+
+/** One model a provider offers; efforts are the effort levels it accepts, in order from least to most. */
+export type ModelInfo = { id: string; label: string; efforts: string[]; supports: ModelSupports };
+
+/** A run of plain text inside a message. */
+export type TextPart = { type: "text"; text: string };
+
+/** A picture inside a message, given as a file on disk that the provider reads when sending. */
+export type ImagePart = { type: "image"; path: string; mediaType: string };
+
+/** Thinking the model did earlier; signature is the provider's opaque token, sent back unchanged. */
+export type ThinkingPart = { type: "thinking"; text: string; signature?: string };
+
+/** A tool call the model made; id links it to its result, input is the parsed JSON arguments. */
+export type ToolCallPart = { type: "toolCall"; id: string; name: string; input: JsonObject; signature?: string };
+
+/** The answer to one tool call, matched to it by callId; isError marks a failed tool run. */
+export type ToolResultPart = { type: "toolResult"; callId: string; content: (TextPart | ImagePart)[]; isError?: boolean };
+
+/** Anything a message can contain. */
+export type MessagePart = TextPart | ImagePart | ThinkingPart | ToolCallPart | ToolResultPart;
+
+/** One message of the conversation; tool results travel in user messages, tool calls in assistant messages. */
+export type Message = { role: "user" | "assistant"; content: MessagePart[] };
+
+/** Any JSON value. */
+export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+
+/** A JSON object. */
+export type JsonObject = { [key: string]: JsonValue };
+
+/** A tool the model may call; inputSchema is a JSON Schema object describing the input. */
+export type ToolDefinition = { name: string; description: string; inputSchema: JsonObject };
+
+/** Everything one call to a model is made of. */
+export type ProviderRequest = {
+  model: string;
+  effort: string;
+  pieces: Piece[];
+  messages: Message[];
+  tools: ToolDefinition[];
+};
+
+/** A chunk of the answer text. */
+export type TextEvent = { type: "text"; text: string };
+
+/** A chunk of thinking; a signature, when given, ends the current thinking block and must be kept with it. */
+export type ThinkingEvent = { type: "thinking"; text: string; signature?: string };
+
+/** One complete tool call (the provider gathers the arguments before yielding it). */
+export type ToolCallEvent = { type: "toolCall"; id: string; name: string; input: JsonObject; signature?: string };
+
+/** Token counts for this request so far; a later usage event replaces an earlier one. */
+export type UsageEvent = { type: "usage"; input: number; cacheRead: number; cacheWrite: number; output: number };
+
+/** Why an answer ended normally. */
+export type DoneReason = "end" | "toolUse" | "maxTokens" | "refused" | "stopped";
+
+/** The answer ended; always the last event unless an error came instead. */
+export type DoneEvent = { type: "done"; reason: DoneReason };
+
+/** The request failed; message is shown to the user, retryable says whether trying again may help. */
+export type ErrorEvent = { type: "error"; message: string; retryable: boolean };
+
+/** Anything a provider stream yields. */
+export type ProviderEvent = TextEvent | ThinkingEvent | ToolCallEvent | UsageEvent | DoneEvent | ErrorEvent;
+
+/** A connection to one model maker. */
+export type Provider = {
+  id: string;
+  label: string;
+  models(): Promise<ModelInfo[]>;
+  send(request: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderEvent>;
+};
