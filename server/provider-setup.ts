@@ -32,6 +32,7 @@ type GeminiPersonalPiece = {
 };
 type GeminiLoginPiece = {
   clientSecretVariable: string;
+  clientIdVariable: string;
   startLogin(options: { dataFolder: string; fetch?: Fetch; env?: Env; port?: number }): Promise<GeminiLogin>;
 };
 type GeminiLogin = { url: string; finished: Promise<{ email?: string }>; cancel(): void };
@@ -259,10 +260,15 @@ export function createProviderSetup(options: ProviderSetupOptions): ProviderSetu
     if (!secret) {
       throw new HttpError(409, `The Google sign-in needs its client secret in the environment variable ${variable}, and it is not set for this app`);
     }
+    const idVariable = loaded.piece.clientIdVariable;
+    const clientId = env[idVariable];
+    if (!clientId) {
+      throw new HttpError(409, `The Google sign-in needs its client id in the environment variable ${idVariable}, and it is not set for this app`);
+    }
     login?.cancel();
-    // The client secret comes from the environment only: nothing else is handed in.
+    // The client id and secret come from the environment only: nothing else is handed in.
     const started = await loaded.piece.startLogin({
-      dataFolder: dataDir, fetch: options.fetch, env: { [variable]: secret }, port: options.geminiLoginPort,
+      dataFolder: dataDir, fetch: options.fetch, env: { [variable]: secret, [idVariable]: clientId }, port: options.geminiLoginPort,
     });
     login = started;
     started.finished.then(

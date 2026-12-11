@@ -157,12 +157,18 @@ test("Google's sign-in: a plain refusal without the client secret; with it an ad
   assert.equal(refused.body.error, "The Google sign-in needs its client secret in the environment variable GEMINI_PERSONAL_CLIENT_SECRET, and it is not set for this app");
   assert.deepEqual((await call(without.url, "DELETE", "/providers/gemini/login")).body, { cancelled: false });
 
-  const app = await startTestApp(t, { env: { GEMINI_PERSONAL_CLIENT_SECRET: "made-up-client-secret" } });
+  const noId = await startTestApp(t, { env: { GEMINI_PERSONAL_CLIENT_SECRET: "made-up-client-secret" } });
+  const refusedNoId = await call(noId.url, "POST", "/providers/gemini/login");
+  assert.equal(refusedNoId.status, 409);
+  assert.equal(refusedNoId.body.error, "The Google sign-in needs its client id in the environment variable GEMINI_PERSONAL_CLIENT_ID, and it is not set for this app");
+
+  const app = await startTestApp(t, { env: { GEMINI_PERSONAL_CLIENT_SECRET: "made-up-client-secret", GEMINI_PERSONAL_CLIENT_ID: "made-up-client-id" } });
   const events = await readEvents(`${app.url}/events?type=provider.login`);
   t.after(() => events.close());
   const started = await call(app.url, "POST", "/providers/gemini/login");
   assert.equal(started.status, 200);
   assert.match(started.body.url, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+  assert.equal(new URL(started.body.url).searchParams.get("client_id"), "made-up-client-id");
   assert.doesNotMatch(started.body.url, /made-up-client-secret/);
   assert.deepEqual((await call(app.url, "DELETE", "/providers/gemini/login")).body, { cancelled: true });
   assert.deepEqual(withoutTime(await events.next()), { type: "provider.login", provider: "gemini", ok: false, message: "the sign-in was cancelled" });

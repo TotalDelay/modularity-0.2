@@ -1,17 +1,20 @@
 // Signing in for the personal route: Google's browser sign-in with a one-time code sent back to a
 // small listener on this computer (the way the Antigravity app signs in). The app opens the
 // returned address in a browser; when Google sends the browser back, the sign-in is saved.
-// The client secret is not part of the code: it is given by the caller or the environment.
+// The client id and secret are not part of the code: they are given by the caller or the environment.
 
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { Fetch } from "../route.ts";
-import { personalClientId, setUpAccount, tokenUrl, writeCredentials } from "./personal.ts";
+import { clientIdVariable, personalClientId, setUpAccount, tokenUrl, writeCredentials } from "./personal.ts";
 import type { PersonalCredentials } from "./personal.ts";
 
 /** The environment variable the client secret is taken from when none is given. */
 export const clientSecretVariable = "GEMINI_PERSONAL_CLIENT_SECRET";
+
+/** The environment variable the client id is taken from when none is given. */
+export { clientIdVariable };
 
 /** What the sign-in asks Google to allow. */
 export const signInScopes = [
@@ -30,6 +33,7 @@ export type LoginOptions = {
   dataFolder: string;
   fetch?: Fetch;
   clientSecret?: string;
+  clientId?: string;
   env?: Record<string, string | undefined>;
   port?: number;
   timeoutMs?: number;
@@ -77,6 +81,9 @@ export async function startLogin(options: LoginOptions): Promise<Login> {
   const fetch = options.fetch ?? globalThis.fetch;
   const clientSecret = options.clientSecret ?? (options.env ?? process.env)[clientSecretVariable];
   if (!clientSecret) throw new Error(`the personal sign-in needs the client secret (give it or set ${clientSecretVariable})`);
+  const givenId = options.clientId ?? personalClientId(options.env ?? process.env);
+  if (!givenId) throw new Error(`the personal sign-in needs a Google client id (give it or set ${clientIdVariable})`);
+  const clientId: string = givenId;
 
   const server = await openListener(options.port ?? preferredPort);
   const address = server.address();
@@ -85,7 +92,7 @@ export async function startLogin(options: LoginOptions): Promise<Login> {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(16).toString("base64url");
   const url = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
-    client_id: personalClientId,
+    client_id: clientId,
     response_type: "code",
     redirect_uri: redirect,
     scope: signInScopes.join(" "),
@@ -112,7 +119,7 @@ export async function startLogin(options: LoginOptions): Promise<Login> {
   async function finish(code: string): Promise<{ email?: string }> {
     const form = new URLSearchParams({
       code,
-      client_id: personalClientId,
+      client_id: clientId,
       client_secret: clientSecret!,
       redirect_uri: redirect,
       grant_type: "authorization_code",
@@ -129,7 +136,7 @@ export async function startLogin(options: LoginOptions): Promise<Login> {
       accessToken: answer.access_token,
       refreshToken: answer.refresh_token,
       expiresAt: Date.now() + (answer.expires_in ?? 3600) * 1000,
-      clientId: personalClientId,
+      clientId,
       clientSecret,
       ...(email ? { email } : {}),
     };

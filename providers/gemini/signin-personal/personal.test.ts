@@ -145,9 +145,10 @@ test("signing in: the code coming back is exchanged and saved, with the account 
       jsonResponse({ access_token: "a1", refresh_token: "r1", expires_in: 3600, id_token: `x.${claims}.y` }),
       jsonResponse({ cloudaicompanionProject: "own-project", currentTier: { id: "standard-tier" } }),
     ]);
-    const login = await startLogin({ dataFolder: folder, fetch, clientSecret: "made-up-secret", port: 0 });
+    const login = await startLogin({ dataFolder: folder, fetch, clientSecret: "made-up-secret", clientId: "made-up-client-id", port: 0 });
     const asked = new URL(login.url);
     assert.equal(asked.host, "accounts.google.com");
+    assert.equal(asked.searchParams.get("client_id"), "made-up-client-id");
     assert.equal(asked.searchParams.get("code_challenge_method"), "S256");
     const back = new URL(asked.searchParams.get("redirect_uri")!);
     back.searchParams.set("code", "one-time-code");
@@ -158,6 +159,7 @@ test("signing in: the code coming back is exchanged and saved, with the account 
     assert.deepEqual(await login.finished, { email: "person@example.com" });
     const form = new URLSearchParams(fetch.calls[0]!.body);
     assert.equal(form.get("code"), "one-time-code");
+    assert.equal(form.get("client_id"), "made-up-client-id");
     assert.ok(form.get("code_verifier"));
     const saved = await readCredentials(folder);
     assert.equal(saved.refreshToken, "r1");
@@ -167,10 +169,11 @@ test("signing in: the code coming back is exchanged and saved, with the account 
   });
 });
 
-test("signing in: a wrong state is refused, and there is no sign-in without a client secret", async () => {
+test("signing in: a wrong state is refused, and there is no sign-in without a client secret or client id", async () => {
   await withFolder(async (folder) => {
     await assert.rejects(startLogin({ dataFolder: folder, env: {}, port: 0 }), /client secret/);
-    const login = await startLogin({ dataFolder: folder, fetch: scriptedFetch([]), clientSecret: "s", port: 0 });
+    await assert.rejects(startLogin({ dataFolder: folder, clientSecret: "s", env: {}, port: 0 }), /set GEMINI_PERSONAL_CLIENT_ID/);
+    const login = await startLogin({ dataFolder: folder, fetch: scriptedFetch([]), clientSecret: "s", env: { GEMINI_PERSONAL_CLIENT_ID: "id" }, port: 0 });
     const back = new URL(new URL(login.url).searchParams.get("redirect_uri")!);
     back.searchParams.set("code", "c");
     back.searchParams.set("state", "forged");

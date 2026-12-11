@@ -20,8 +20,13 @@ export const personalUserAgent = "antigravity/hub/2.24.0 (aidev_client; os_type=
 /** The project the service uses when the account reports none of its own. */
 export const defaultProject = "aicode-consumers";
 
-/** The Antigravity app's sign-in client id (public: it is the same for every user of that app). */
-export const personalClientId = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+/** The environment variable the sign-in's Google OAuth client id is read from (it is not part of the code). */
+export const clientIdVariable = "GEMINI_PERSONAL_CLIENT_ID";
+
+/** The sign-in's client id from the environment; undefined when the variable is not set. */
+export function personalClientId(env: Record<string, string | undefined> = process.env): string | undefined {
+  return env[clientIdVariable]?.trim() || undefined;
+}
 
 /** Google's token address, for signing in and for renewing the access token. */
 export const tokenUrl = "https://oauth2.googleapis.com/token";
